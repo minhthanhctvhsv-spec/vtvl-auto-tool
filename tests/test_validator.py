@@ -68,11 +68,12 @@ def create_unit_folder(
     include_optional: bool = True,
     missing_sheet: str | None = None,
     txt_name: str | None = "thong_tin.txt",
+    bi_thu_cap_tren: str | None = None,
 ) -> Path:
     d = root / folder_name
     d.mkdir(parents=True, exist_ok=True)
     if txt_name is not None:
-        lines = [ln for ln in (bi_thu, nhap_lieu, unit_code) if ln is not None]
+        lines = [ln for ln in (bi_thu_cap_tren, bi_thu, nhap_lieu, unit_code) if ln is not None]
         (d / txt_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
     if excel_name is not None:
         create_valid_workbook(
@@ -270,20 +271,67 @@ def test_excel_col_c_same_unit_variants_and_empty_col_c_fallback(tmp_path: Path)
     assert u_empty.excel_meta.unit_name == "Trung tam Dich vu Tong hop"
 
 
-def test_desktop_only_mode_requires_2_lines_without_secretary(tmp_path: Path):
-    folder = create_unit_folder(tmp_path, "DON_VI_NO_SEC", unit_code="CP-T01X09952.00.U003")
+def test_three_tier_mode_requires_4_lines_and_rejects_3_lines(tmp_path: Path):
+    from src.validator import extract_commune_code_prefix
+    from src.web_driver import VTVLWebDriver
+
+    folder = create_unit_folder(
+        tmp_path,
+        "DON_VI_3CAP",
+        unit_code="QH-T01X00598.00",
+        bi_thu="pheduyet_xa_thuongcat | MatKhauXa123",
+        nhap_lieu="kekhai_xa_thuongcat | MatKhauDV123",
+        excel_name="Ha_Noi_QH-T01X00598.00_Hoi_dong_nhan_dan_phuong_Thuong_Cat.xlsx",
+        unit_name="Hội đồng nhân dân phường Thượng Cát",
+    )
     txt_file = folder / "thong_tin.txt"
 
-    # With require_secretary=False, a 3-line file MUST be rejected!
-    with pytest.raises(ValueError, match="ĐÚNG 2 dòng"):
-        validate_unit_folder(folder, require_secretary=False)
+    # 3-line file MUST pass in 2-tier mode and be REJECTED in 3-tier mode!
+    u2 = validate_unit_folder(folder, hierarchy_levels=2)
+    assert u2.upper_secretary_creds is None
+    assert u2.secretary_creds.username == "pheduyet_xa_thuongcat"
+    assert u2.unit_creds.username == "kekhai_xa_thuongcat"
+    with pytest.raises(ValueError, match="ĐÚNG 4 dòng"):
+        validate_unit_folder(folder, hierarchy_levels=3)
 
-    # Rewrite to 2 lines (TK|MK nhập liệu + ma_don_vi) -> MUST pass cleanly!
-    txt_file.write_text("donvi_user | donvi_pass\nCP-T01X09952.00.U003\n", encoding="utf-8")
-    u = validate_unit_folder(folder, require_secretary=False)
-    assert u.secretary_creds is None
-    assert u.unit_creds.username == "donvi_user"
-    assert u.unit_code == "CP-T01X09952.00.U003"
+    # Rewrite to 4 lines (Upper BT | MK, Lower BT | MK, Unit | MK, Code)
+    txt_file.write_text(
+        "pheduyet_tinh_hanoi | MatKhauTinh123\n"
+        "pheduyet_xa_thuongcat | MatKhauXa123\n"
+        "kekhai_xa_thuongcat | MatKhauDV123\n"
+        "QH-T01X00598.00\n",
+        encoding="utf-8",
+    )
+    # 4-line file MUST be REJECTED in 2-tier mode and PASS in 3-tier mode!
+    with pytest.raises(ValueError, match="ĐÚNG 3 dòng"):
+        validate_unit_folder(folder, hierarchy_levels=2)
+
+    u3 = validate_unit_folder(folder, hierarchy_levels=3)
+    assert u3.upper_secretary_creds is not None
+    assert u3.upper_secretary_creds.username == "pheduyet_tinh_hanoi"
+    assert u3.upper_secretary_creds.password == "MatKhauTinh123"
+    assert u3.secretary_creds.username == "pheduyet_xa_thuongcat"
+    assert u3.unit_creds.username == "kekhai_xa_thuongcat"
+    assert u3.unit_code == "QH-T01X00598.00"
+
+    # Commune code prefix extraction + Upper Secretary row matcher unit tests
+    assert extract_commune_code_prefix("CP-T01X09568.00.U009") == "T01X09568"
+    assert extract_commune_code_prefix("QH-T01X00598.00") == "T01X00598"
+    assert extract_commune_code_prefix("Đ-T01X00562.00") == "T01X00562"
+
+    drv = object.__new__(VTVLWebDriver)
+    assert drv._upper_row_matches_commune("Gói phường Thượng Cát · Nhóm UBND/HĐND · V4", u3)
+    assert drv._upper_row_matches_commune("Gói T01X00598 · Nhóm A · 12 hồ sơ", u3)
+    assert not drv._upper_row_matches_commune("Gói phường Thượng Cát · Nhóm Đảng/MTTQ · V2", u3)
+    assert not drv._upper_row_matches_commune("Gói xã Gia Lâm · Nhóm UBND/HĐND · V4", u3)
+
+    # Disambiguate when two commune packages exist without 'Nhóm' label
+    raw_pair = [
+        ("Thành phố Hà Nội - Ủy ban nhân dân phường Thượng Cát · GOI-AAA · 10 hồ sơ", "loc_ubnd"),
+        ("Thành phố Hà Nội - Đảng ủy phường Thượng Cát · GOI-BBB · 2 hồ sơ", "loc_dang"),
+    ]
+    narrowed = drv._narrow_upper_matches_by_group(raw_pair, u3)
+    assert len(narrowed) == 1 and narrowed[0][1] == "loc_ubnd"
 
 
 def test_hdnd_subboards_and_generic_template_col_c(tmp_path: Path):

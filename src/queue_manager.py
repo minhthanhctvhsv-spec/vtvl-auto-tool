@@ -17,13 +17,13 @@ class QueueManager:
         expected_period: str,
         state_manager: StateManager,
         stability_seconds: int = 8,
-        require_secretary: bool = True,
+        hierarchy_levels: int = 2,
     ):
         self.data_root = resolve_data_root(data_root_dir)
         self.expected_period = expected_period
         self.state_manager = state_manager
         self.stability_seconds = max(1, int(stability_seconds))
-        self.require_secretary = require_secretary
+        self.hierarchy_levels = 3 if int(hierarchy_levels) == 3 else 2
 
         self._lock = threading.RLock()
         self._queue: Deque[UnitInput] = deque()
@@ -131,7 +131,7 @@ class QueueManager:
                     unit = validate_unit_folder(
                         folder,
                         expected_period=self.expected_period,
-                        require_secretary=self.require_secretary,
+                        hierarchy_levels=self.hierarchy_levels,
                     )
                     code_key = unit.unit_code.upper()
                     if code_key in self._known_unit_codes:

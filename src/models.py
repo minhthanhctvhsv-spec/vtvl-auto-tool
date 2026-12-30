@@ -38,9 +38,10 @@ class UnitInput:
     folder_path: str
     folder_name: str
     unit_code: str
-    secretary_creds: Optional[Credentials]
+    secretary_creds: Credentials
     unit_creds: Credentials
     excel_meta: ExcelMetadata
+    upper_secretary_creds: Optional[Credentials] = None
 
 
 @dataclass
@@ -60,6 +61,7 @@ class UnitState:
     excel_file: str = ""
     excel_period: str = ""
     secretary_user: str = ""
+    upper_secretary_user: str = ""
     unit_user: str = ""
     start_time: str = ""
     end_time: str = ""
@@ -70,6 +72,7 @@ class UnitState:
     profile_version: str = ""
     commune_name: str = ""
     packaging_group: str = PackagingGroup.UNKNOWN.value
+    status_upper_return: str = ""
     status_return: str = "Chưa xử lý"
     status_import: str = "Chưa xử lý"
     status_submit: str = "Chưa xử lý"
@@ -111,6 +114,9 @@ class RunConfig:
     use_installed_chrome: bool = True
     continue_on_unit_error: bool = True
     use_secretary_account: bool = True
+    # v2.1.0 hierarchy selector: 2 = 2 cấp (1 TK Bí thư + 1 TK Nhập liệu), 3 = 3 cấp (2 TK Bí thư + 1 TK Nhập liệu)
+    hierarchy_levels: int = 2
+    upper_secretary_line: str = ""
     # v2.0.0 unified 3-mode + local Excel account setup settings
     app_mode: str = AppMode.DATA_ENTRY.value
     account_excel_path: str = ""
@@ -129,6 +135,10 @@ class RunConfig:
     def from_dict(cls, data: Dict[str, Any]) -> "RunConfig":
         valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
         filtered = {k: v for k, v in data.items() if k in valid_fields}
+        # Normalize hierarchy_levels strictly to 2 or 3 (1-tier removed in v2.1.0)
+        hl = filtered.get("hierarchy_levels", 2)
+        filtered["hierarchy_levels"] = 3 if str(hl).strip() in ("3", "3_CAP") else 2
+        filtered["use_secretary_account"] = True
         return cls(**filtered)
 
 

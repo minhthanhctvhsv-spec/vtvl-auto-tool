@@ -122,7 +122,9 @@ class WorkflowEngine:
                 if attempt >= attempts:
                     break
                 if reauth_target == "web":
-                    self.web_driver.ensure_logged_in(unit.secretary_creds, force_relogin=True)
+                    self.web_driver.ensure_logged_in(unit.secretary_creds, force_relogin=True, step=step.value)
+                elif reauth_target == "web_upper" and unit.upper_secretary_creds is not None:
+                    self.web_driver.ensure_logged_in(unit.upper_secretary_creds, force_relogin=True, step=step.value)
                 elif reauth_target == "desktop":
                     self.desktop_driver.step3_login_and_verify(unit)
                 time.sleep(self.config.retry_delay_sec)
@@ -211,7 +213,7 @@ class WorkflowEngine:
                 units, issues = validate_all_folders(
                     self.config.data_root_dir,
                     expected_period=self.config.period_label,
-                    require_secretary=self.config.use_secretary_account,
+                    hierarchy_levels=self.config.hierarchy_levels,
                 )
                 if issues:
                     preflight_issues = issues
@@ -419,7 +421,10 @@ class WorkflowEngine:
             self.logger.info(f"[{unit.unit_code}] Đã hoàn thành trước đó -> bỏ qua.")
             return
 
-        next_step = self.state_manager.next_step_for(unit.unit_code)
+        next_step = self.state_manager.next_step_for(
+            unit.unit_code,
+            hierarchy_levels=self.config.hierarchy_levels,
+        )
         if next_step is None:
             st = self.state_manager.mark_unit_completed(unit.unit_code)
             self._emit_state(st)
@@ -482,6 +487,9 @@ class WorkflowEngine:
             self._check_stop()
             if step.value in st.completed_steps:
                 continue
+            if step == WorkflowStep.STEP_2A_WEB_UPPER_RETURN:
+                if self.config.hierarchy_levels < 3 or WorkflowStep.STEP_2_WEB_RETURN.value in st.completed_steps:
+                    continue
 
             st = self.state_manager.mark_step_started(unit.unit_code, step)
             self._emit_state(st)
@@ -538,14 +546,12 @@ class WorkflowEngine:
         self.logger.info(f"================ HOÀN THÀNH ĐƠN VỊ: {unit.unit_code} ================")
 
     def _execute_step(self, step: WorkflowStep, unit: UnitInput, st: UnitState) -> None:
-        use_web = bool(self.config.use_secretary_account and unit.secretary_creds is not None)
-
         if step == WorkflowStep.STEP_1_VALIDATE:
             # Re-verify folder & Excel right before touching external systems
             fresh = validate_unit_folder(
                 path_obj := __import__("pathlib").Path(unit.folder_path),
                 expected_period=self.config.period_label,
-                require_secretary=self.config.use_secretary_account,
+                hierarchy_levels=self.config.hierarchy_levels,
             )
             if fresh.unit_code != unit.unit_code:
                 raise AutomationError(
@@ -560,17 +566,30 @@ class WorkflowEngine:
                 excel_period=fresh.excel_meta.period_text,
             )
 
-        elif step == WorkflowStep.STEP_2_WEB_RETURN:
-            if not use_web:
-                self.logger.info(
-                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 2 (không mở Web), chuyển thẳng sang Desktop App."
-                )
-                self.state_manager.mark_step_completed(
-                    unit.unit_code,
-                    step,
-                    status_return="Bỏ qua (không dùng TK Bí thư)",
-                )
+        elif step == WorkflowStep.STEP_2A_WEB_UPPER_RETURN:
+            if self.config.hierarchy_levels < 3 or unit.upper_secretary_creds is None:
                 return
+            try:
+                res = self._run_with_transient_retries(
+                    step,
+                    unit,
+                    lambda: self.web_driver.step2a_upper_return_profile(unit),
+                    reauth_target="web_upper",
+                )
+            finally:
+                # Always close Upper Secretary browser session cleanly before logging into Lower Secretary (Step 2B)
+                try:
+                    if hasattr(self.web_driver, "close"):
+                        self.web_driver.close()
+                except Exception:
+                    pass
+            self.state_manager.mark_step_completed(
+                unit.unit_code,
+                step,
+                status_upper_return=res.get("status_return", "Đã trả lại thành công"),
+            )
+
+        elif step == WorkflowStep.STEP_2_WEB_RETURN:
             res = self._run_with_transient_retries(
                 step,
                 unit,
@@ -649,16 +668,6 @@ class WorkflowEngine:
             )
 
         elif step == WorkflowStep.STEP_9_WEB_APPROVE:
-            if not use_web:
-                self.logger.info(
-                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 9 (không mở Web)."
-                )
-                self.state_manager.mark_step_completed(
-                    unit.unit_code,
-                    step,
-                    status_approve="Bỏ qua (không dùng TK Bí thư)",
-                )
-                return
             res = self._run_with_transient_retries(
                 step,
                 unit,
@@ -673,16 +682,6 @@ class WorkflowEngine:
             )
 
         elif step == WorkflowStep.STEP_10_WEB_PACKAGE:
-            if not use_web:
-                self.logger.info(
-                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 10 (chỉ nhập liệu & giao nộp trên App)."
-                )
-                self.state_manager.mark_step_completed(
-                    unit.unit_code,
-                    step,
-                    status_package="Bỏ qua (chỉ nhập liệu trên App)",
-                )
-                return
             res = self._run_with_transient_retries(
                 step,
                 unit,

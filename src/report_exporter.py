@@ -134,20 +134,31 @@ class ReportManager:
             except Exception:
                 pass
 
+            sec_display = (
+                f"Cấp trên: {st.upper_secretary_user} | Cấp dưới: {st.secretary_user}"
+                if st.upper_secretary_user
+                else st.secretary_user
+            )
+            ret_display = (
+                f"Cấp trên: {st.status_upper_return} | Cấp dưới: {st.status_return}"
+                if st.status_upper_return
+                else st.status_return
+            )
+
             values = [
                 row_idx - 1,
                 st.unit_code,
                 st.unit_name,
                 st.folder_name,
                 st.excel_file,
-                st.secretary_user,
+                sec_display,
                 st.unit_user,
                 st.start_time,
                 st.end_time,
                 step_label,
                 STATUS_VN.get(st.overall_status, st.overall_status),
                 st.receipt_number,
-                st.status_return,
+                ret_display,
                 st.status_import,
                 st.status_submit,
                 st.status_approve,

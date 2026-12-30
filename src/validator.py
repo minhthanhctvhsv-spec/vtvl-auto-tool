@@ -84,6 +84,15 @@ _GENERIC_LOCALITY_PLACEHOLDERS = frozenset({
 })
 
 
+COMMUNE_CODE_PREFIX_REGEX = re.compile(r"T\d{2}X\d+", re.IGNORECASE)
+
+
+def extract_commune_code_prefix(unit_code: str) -> str:
+    """Extract commune/ward administrative prefix (e.g. 'T01X00598' from 'QH-T01X00598.00' or 'CP-T01X00598.00.U003')."""
+    m = COMMUNE_CODE_PREFIX_REGEX.search(unit_code or "")
+    return m.group(0).upper() if m else ""
+
+
 def contains_exact_unit_code(text: str, unit_code: str) -> bool:
     """Return True iff `text` contains `unit_code` as a complete standalone code token.
 
@@ -349,18 +358,26 @@ def parse_unit_code_file(file_path: Path) -> str:
     return _parse_unit_code_line(lines[0], f"Mã đơn vị trong {file_path.name}")
 
 
+def parse_credentials_line(line: str, source_label: str = "Tài khoản") -> Credentials:
+    """Public parser for a single 'TK | MK' credential line."""
+    return _parse_credentials_line(line, source_label)
+
+
 def parse_merged_info_file(
     file_path: Path,
-    require_secretary: bool = True,
-) -> Tuple[Optional[Credentials], Credentials, str]:
+    hierarchy_levels: int = 2,
+) -> Tuple[Optional[Credentials], Credentials, Credentials, str]:
     """Parse single merged .txt file:
-    - When require_secretary=True (default, Web + App): EXACTLY 3 non-empty lines:
+    - When hierarchy_levels == 2 (2 cấp: 1 Bí thư + 1 Nhập liệu): EXACTLY 3 non-empty lines:
         Line 1: TK_bi_thu | MK_bi_thu
         Line 2: TK_nhap_lieu | MK_nhap_lieu
         Line 3: ma_don_vi
-    - When require_secretary=False (Desktop App only, no Web): EXACTLY 2 non-empty lines:
-        Line 1: TK_nhap_lieu | MK_nhap_lieu
-        Line 2: ma_don_vi
+    - When hierarchy_levels == 3 (3 cấp: 2 Bí thư + 1 Nhập liệu): EXACTLY 4 non-empty lines:
+        Line 1: TK_bi_thu_cap_tren | MK_bi_thu_cap_tren
+        Line 2: TK_bi_thu_cap_duoi | MK_bi_thu_cap_duoi
+        Line 3: TK_nhap_lieu | MK_nhap_lieu
+        Line 4: ma_don_vi
+    Returns (upper_secretary_creds_or_None, secretary_creds, unit_creds, unit_code).
     """
     if not file_path.exists() or not file_path.is_file():
         raise ValueError(f"Thiếu tệp thông tin đơn vị (.txt): {file_path.name}")
@@ -373,26 +390,30 @@ def parse_merged_info_file(
         except Exception as exc:
             raise ValueError(f"Không đọc được tệp {file_path.name}: {exc}") from exc
 
+    levels = 3 if int(hierarchy_levels) == 3 else 2
     lines = [line.strip() for line in raw.splitlines() if line.strip()]
-    if require_secretary:
-        if len(lines) != 3:
+    if levels == 3:
+        if len(lines) != 4:
             raise ValueError(
-                f"Tệp {file_path.name} phải chứa ĐÚNG 3 dòng khi bật 'Dùng TK Bí thư' "
-                f"(Dòng 1: TK|MK Bí thư, Dòng 2: TK|MK đơn vị, Dòng 3: Mã đơn vị), hiện có {len(lines)} dòng."
+                f"Tệp {file_path.name} phải chứa ĐÚNG 4 dòng ở chế độ '3 cấp' "
+                f"(Dòng 1: TK|MK Bí thư Cấp trên, Dòng 2: TK|MK Bí thư Cấp dưới, "
+                f"Dòng 3: TK|MK đơn vị, Dòng 4: Mã đơn vị), hiện có {len(lines)} dòng."
             )
-        sec_creds = _parse_credentials_line(lines[0], f"Dòng 1 (Bí thư) trong {file_path.name}")
-        unit_creds = _parse_credentials_line(lines[1], f"Dòng 2 (Nhập liệu đơn vị) trong {file_path.name}")
-        unit_code = _parse_unit_code_line(lines[2], f"Dòng 3 (Mã đơn vị) trong {file_path.name}")
-        return sec_creds, unit_creds, unit_code
+        upper_creds = _parse_credentials_line(lines[0], f"Dòng 1 (Bí thư Cấp trên) trong {file_path.name}")
+        sec_creds = _parse_credentials_line(lines[1], f"Dòng 2 (Bí thư Cấp dưới) trong {file_path.name}")
+        unit_creds = _parse_credentials_line(lines[2], f"Dòng 3 (Nhập liệu đơn vị) trong {file_path.name}")
+        unit_code = _parse_unit_code_line(lines[3], f"Dòng 4 (Mã đơn vị) trong {file_path.name}")
+        return upper_creds, sec_creds, unit_creds, unit_code
 
-    if len(lines) != 2:
+    if len(lines) != 3:
         raise ValueError(
-            f"Tệp {file_path.name} phải chứa ĐÚNG 2 dòng khi tắt 'Dùng TK Bí thư' "
-            f"(Dòng 1: TK|MK nhập liệu đơn vị, Dòng 2: Mã đơn vị), hiện có {len(lines)} dòng."
+            f"Tệp {file_path.name} phải chứa ĐÚNG 3 dòng ở chế độ '2 cấp' "
+            f"(Dòng 1: TK|MK Bí thư, Dòng 2: TK|MK đơn vị, Dòng 3: Mã đơn vị), hiện có {len(lines)} dòng."
         )
-    unit_creds = _parse_credentials_line(lines[0], f"Dòng 1 (Nhập liệu đơn vị) trong {file_path.name}")
-    unit_code = _parse_unit_code_line(lines[1], f"Dòng 2 (Mã đơn vị) trong {file_path.name}")
-    return None, unit_creds, unit_code
+    sec_creds = _parse_credentials_line(lines[0], f"Dòng 1 (Bí thư) trong {file_path.name}")
+    unit_creds = _parse_credentials_line(lines[1], f"Dòng 2 (Nhập liệu đơn vị) trong {file_path.name}")
+    unit_code = _parse_unit_code_line(lines[2], f"Dòng 3 (Mã đơn vị) trong {file_path.name}")
+    return None, sec_creds, unit_creds, unit_code
 
 
 def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
@@ -513,22 +534,24 @@ def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
 def validate_unit_folder(
     folder_path: Path,
     expected_period: str = "",
-    require_secretary: bool = True,
+    hierarchy_levels: int = 2,
 ) -> UnitInput:
-    """Validate a single unit subfolder strictly according to all rules."""
+    """Validate a single unit subfolder strictly according to 2-tier (3-line) or 3-tier (4-line) rules."""
     if not folder_path.exists() or not folder_path.is_dir():
         raise ValueError(f"Thư mục không tồn tại: {folder_path}")
 
-    # 1. Exactly ONE merged .txt file (3 lines with Secretary, or 2 lines Desktop-only)
+    levels = 3 if int(hierarchy_levels) == 3 else 2
+
+    # 1. Exactly ONE merged .txt file (3 lines for 2 cấp, 4 lines for 3 cấp)
     all_entries = list(folder_path.iterdir())
     txt_files = [
         p for p in all_entries
         if p.is_file() and p.suffix.lower() == ".txt" and not p.name.startswith("~$")
     ]
     req_desc = (
-        "3 dòng: Dòng 1 TK|MK Bí thư, Dòng 2 TK|MK đơn vị, Dòng 3 Mã đơn vị"
-        if require_secretary
-        else "2 dòng: Dòng 1 TK|MK nhập liệu đơn vị, Dòng 2 Mã đơn vị"
+        "4 dòng: Dòng 1 TK|MK Bí thư Cấp trên, Dòng 2 TK|MK Bí thư Cấp dưới, Dòng 3 TK|MK đơn vị, Dòng 4 Mã đơn vị"
+        if levels == 3
+        else "3 dòng: Dòng 1 TK|MK Bí thư, Dòng 2 TK|MK đơn vị, Dòng 3 Mã đơn vị"
     )
     if len(txt_files) == 0:
         raise ValueError(
@@ -540,9 +563,9 @@ def validate_unit_folder(
             f"Thư mục có {len(txt_files)} file .txt (yêu cầu gộp thành ĐÚNG 1 file .txt): {names}"
         )
 
-    sec_creds, unit_creds, unit_code = parse_merged_info_file(
+    upper_creds, sec_creds, unit_creds, unit_code = parse_merged_info_file(
         txt_files[0],
-        require_secretary=require_secretary,
+        hierarchy_levels=levels,
     )
 
     # 2. Exactly one .xlsx file (and no temporary ~$ lock files)
@@ -597,6 +620,7 @@ def validate_unit_folder(
         secretary_creds=sec_creds,
         unit_creds=unit_creds,
         excel_meta=excel_meta,
+        upper_secretary_creds=upper_creds,
     )
 
 
@@ -629,7 +653,7 @@ def resolve_data_root(data_root_dir: str) -> Path:
 def validate_all_folders(
     data_root_dir: str,
     expected_period: str = "",
-    require_secretary: bool = True,
+    hierarchy_levels: int = 2,
 ) -> Tuple[List[UnitInput], List[ValidationIssue]]:
     """Pre-flight scan and strict validation of every subfolder in DU_LIEU/."""
     root = resolve_data_root(data_root_dir)
@@ -665,7 +689,7 @@ def validate_all_folders(
             unit = validate_unit_folder(
                 folder,
                 expected_period=expected_period,
-                require_secretary=require_secretary,
+                hierarchy_levels=hierarchy_levels,
             )
             code_key = unit.unit_code.upper()
             if code_key in seen_codes:

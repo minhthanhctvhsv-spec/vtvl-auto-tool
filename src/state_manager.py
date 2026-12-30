@@ -81,6 +81,7 @@ class StateManager:
             st.start_time = ""
             st.end_time = ""
             st.receipt_number = ""
+            st.status_upper_return = ""
             st.status_return = "Chưa xử lý"
             st.status_import = "Chưa xử lý"
             st.status_submit = "Chưa xử lý"
@@ -113,6 +114,7 @@ class StateManager:
                 st.start_time = ""
                 st.receipt_number = ""
                 st.profile_version = ""
+                st.status_upper_return = ""
                 st.status_return = "Chưa xử lý"
                 st.status_import = "Chưa xử lý"
                 st.status_submit = "Chưa xử lý"
@@ -124,7 +126,8 @@ class StateManager:
 
     def ensure_unit(self, unit: UnitInput) -> UnitState:
         with self._lock:
-            sec_user = unit.secretary_creds.username if unit.secretary_creds else "(Không dùng TK Bí thư)"
+            sec_user = unit.secretary_creds.username if unit.secretary_creds else ""
+            upper_sec_user = unit.upper_secretary_creds.username if unit.upper_secretary_creds else ""
             existing = self._states.get(unit.unit_code)
             if existing is None:
                 st = UnitState(
@@ -135,6 +138,7 @@ class StateManager:
                     excel_file=unit.excel_meta.file_name,
                     excel_period=unit.excel_meta.period_text,
                     secretary_user=sec_user,
+                    upper_secretary_user=upper_sec_user,
                     unit_user=unit.unit_creds.username,
                     overall_status=UnitStatus.PENDING.value,
                     updated_at=now_str(),
@@ -149,6 +153,7 @@ class StateManager:
             existing.excel_file = unit.excel_meta.file_name
             existing.excel_period = unit.excel_meta.period_text
             existing.secretary_user = sec_user
+            existing.upper_secretary_user = upper_sec_user
             existing.unit_user = unit.unit_creds.username
             existing.updated_at = now_str()
             self.save()
@@ -159,14 +164,21 @@ class StateManager:
             st = self._states.get(unit_code)
             return st is not None and st.overall_status == UnitStatus.COMPLETED.value
 
-    def next_step_for(self, unit_code: str) -> Optional[WorkflowStep]:
-        """Return the first unconfirmed step in ORDERED_STEPS, or None if all confirmed."""
+    def next_step_for(self, unit_code: str, hierarchy_levels: int = 2) -> Optional[WorkflowStep]:
+        """Return the first unconfirmed step in ORDERED_STEPS, or None if all confirmed.
+
+        Automatically skips STEP_2A_WEB_UPPER_RETURN when running in 2-tier mode OR when
+        STEP_2_WEB_RETURN (lower secretary return) is already confirmed complete!
+        """
         with self._lock:
             st = self._states.get(unit_code)
             if st is None:
                 return ORDERED_STEPS[0]
             done = set(st.completed_steps)
             for step in ORDERED_STEPS:
+                if step == WorkflowStep.STEP_2A_WEB_UPPER_RETURN:
+                    if hierarchy_levels < 3 or WorkflowStep.STEP_2_WEB_RETURN.value in done:
+                        continue
                 if step.value not in done:
                     return step
             return None

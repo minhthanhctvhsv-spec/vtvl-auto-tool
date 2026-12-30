@@ -30,9 +30,12 @@ from .selectors import load_selectors, selector_list
 from .validator import (
     UNIT_CODE_REGEX,
     contains_exact_unit_code,
+    extract_commune_code_prefix,
     extract_core_unit_name,
+    extract_explicit_localities,
     normalize_text,
     normalize_vn_tone_and_abbrevs,
+    strip_vietnamese_accents,
     unit_names_match,
 )
 
@@ -213,7 +216,12 @@ class VTVLWebDriver:
                 break
             time.sleep(0.25)
 
-    def ensure_logged_in(self, creds: Credentials, force_relogin: bool = False) -> None:
+    def ensure_logged_in(
+        self,
+        creds: Credentials,
+        force_relogin: bool = False,
+        step: str = WorkflowStep.STEP_2_WEB_RETURN.value,
+    ) -> None:
         get_secret_masker().register_secret(creds.password)
         self.start()
         if not force_relogin and self._current_user == creds.username:
@@ -245,7 +253,7 @@ class VTVLWebDriver:
             submit_btn = self._find_first_visible(selector_list(self.selectors, "web", "login", "submit_btn"), timeout_ms=8000)
 
             if not user_in or not pwd_in or not submit_btn:
-                raise AutomationError("Không tìm thấy ô đăng nhập Keycloak trên cổng Web.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+                raise AutomationError("Không tìm thấy ô đăng nhập Keycloak trên cổng Web.", step=step)
 
             filled_ok = False
             for _fill_try in range(3):
@@ -274,7 +282,7 @@ class VTVLWebDriver:
             if not filled_ok:
                 raise AutomationError(
                     f"Không điền khớp được TK/MK lên form Web Keycloak cho '{creds.username}' sau 3 lần thử — hủy bấm Đăng nhập để tránh sai lượt!",
-                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                    step=step,
                 )
             try:
                 u_got = user_in.input_value()
@@ -282,17 +290,17 @@ class VTVLWebDriver:
             except Exception as exc:
                 raise AutomationError(
                     f"Không thể xác minh nội dung ô TK/MK trước khi bấm Đăng nhập Web: {exc}",
-                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                    step=step,
                 ) from exc
             if u_got != creds.username or p_got != creds.password:
                 raise AutomationError(
                     f"Ô TK/MK trên Web Keycloak bị thay đổi trước khi bấm Đăng nhập (TK len={len(u_got)}/{len(creds.username)}, MK len={len(p_got)}/{len(creds.password)}).",
-                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                    step=step,
                 )
 
             submit_btn = self._find_first_visible(selector_list(self.selectors, "web", "login", "submit_btn"), timeout_ms=8000)
             if not submit_btn or submit_btn.is_disabled():
-                raise AutomationError("Nút Đăng nhập trên cổng Web không khả dụng.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+                raise AutomationError("Nút Đăng nhập trên cổng Web không khả dụng.", step=step)
 
             self.logger.info(f"[Web] Đã xác minh điền đủ TK '{creds.username}' & MK ({len(creds.password)} ký tự) -> bấm 'Đăng nhập'...")
             submit_btn.click()
@@ -309,7 +317,7 @@ class VTVLWebDriver:
                     raise AutomationError(
                         f"Tài khoản Bí thư '{creds.username}' đang bị hệ thống BẮT BUỘC ĐỔI MẬT KHẨU LẦN ĐẦU. "
                         f"Hãy chạy Chế độ 1 (Lấy & đổi TK/MK) để đổi mật khẩu trước khi nhập liệu!",
-                        step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                        step=step,
                         detail={"no_retry": True},
                     )
                 body_low = self._safe_body_text().lower()
@@ -327,7 +335,7 @@ class VTVLWebDriver:
                     if bad in body_low:
                         raise AutomationError(
                             f"Đăng nhập Web tài khoản Bí thư '{creds.username}' thất bại ('{bad}').",
-                            step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                            step=step,
                             detail={
                                 "no_retry": bad
                                 in (
@@ -344,7 +352,7 @@ class VTVLWebDriver:
                         )
                 time.sleep(0.4)
 
-            raise AutomationError(f"Quá thời gian chờ đăng nhập Web cho '{creds.username}'.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+            raise AutomationError(f"Quá thời gian chờ đăng nhập Web cho '{creds.username}'.", step=step)
 
         self._current_user = creds.username
 
@@ -515,45 +523,250 @@ class VTVLWebDriver:
         return PackagingGroup.UNKNOWN
 
     # ------------------------------------------------------------------
-    # STEP 2: Return profile on Web (Secretary account)
+    # STEP 2A (3-tier Upper Secretary) & STEP 2 (Lower Secretary) Return
     # ------------------------------------------------------------------
-    def step2_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
-        """Step 2 (live-calibrated for v1.2.163):
-        1. Check `/hang-cho-phe-duyet` to inspect exact live status, code, name, and version (e.g. V148) of the unit.
-           - If ALREADY returned to unit (`Yêu cầu bổ sung` / `Đã trả về đơn vị` / `Bị trả lại`):
-             verify exact unit code, unit name, and version -> if ALL match, mark Step 2 done (Rule #6).
-             If version or any identity field is missing/ambiguous -> HALT ALL.
-           - If status is `Chờ phê duyệt` and row has button `Trả lại`:
-             click `Trả lại` on that exact row -> enter reason -> confirm -> verify status changed!
-           - If status is `Đã phê duyệt` (inside a returned parent package from Tỉnh):
-             go to `/tra-lai-phe-duyet` -> select matching group package -> click `Trả gói con xuống cấp dưới`
-             -> select exact unit -> enter reason -> confirm -> verify status changed!
+    def _upper_row_matches_commune(self, row_text: str, unit: UnitInput) -> bool:
+        """Match a commune/lower-tier package row on the Upper Secretary (Provincial) portal.
+
+        Supports BOTH:
+        - Commune code prefix match (e.g. 'T01X00598' from 'QH-T01X00598.00' / 'CP-T01X00598.00.U003')
+        - Explicit commune/ward locality match (e.g. 'Thượng Cát' / 'Thuận An' or slug 'thuongcat' from lower secretary username)
+        Respects group tag ('nhóm UBND/HĐND' vs 'nhóm Đảng/MTTQ') whenever the row states a group.
         """
+        norm = normalize_text(row_text)
+        if not norm:
+            return False
+        low = norm.lower()
+
+        # If row explicitly declares a packaging group, ensure it matches the unit's group
+        unit_group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name)
+        row_has_ubnd_group = any(k in low for k in ("nhóm ubnd", "ubnd/hđnd", "hđnd + ubnd", "nhóm a", "khối chính quyền"))
+        row_has_dang_group = any(k in low for k in ("nhóm đảng", "đảng/mttq", "đảng ủy + mttq", "nhóm b", "khối đảng"))
+        if unit_group == PackagingGroup.HDND_UBND and row_has_dang_group and not row_has_ubnd_group:
+            return False
+        if unit_group == PackagingGroup.DANG_MTTQ and row_has_ubnd_group and not row_has_dang_group:
+            return False
+
+        # 1. Commune code prefix match (e.g. T01X00598)
+        comm_prefix = extract_commune_code_prefix(unit.unit_code)
+        if comm_prefix and re.search(r"(?<![A-Z0-9])" + re.escape(comm_prefix) + r"(?![A-Z0-9])", norm, re.IGNORECASE):
+            return True
+
+        # 2. Explicit locality overlap (e.g. 'thuong cat' in 'Đảng ủy phường Thượng Cát')
+        row_locs = extract_explicit_localities(norm)
+        unit_locs = extract_explicit_localities(unit.excel_meta.unit_name)
+        if unit_locs and row_locs and (set(unit_locs) & set(row_locs)):
+            return True
+
+        # 3. Compact ASCII slug from lower secretary username (e.g. 'pheduyet_tinh_xamau' -> 'xamau')
+        if unit.secretary_creds and unit.secretary_creds.username:
+            parts = [p for p in unit.secretary_creds.username.lower().split("_") if p]
+            slug = parts[-1] if len(parts) >= 2 else ""
+            if len(slug) >= 4:
+                if row_locs and any(loc.replace(" ", "") == slug for loc in row_locs):
+                    return True
+                row_compact = re.sub(r"[^a-z0-9]+", "", strip_vietnamese_accents(low))
+                if f"xa{slug}" in row_compact or f"phuong{slug}" in row_compact or f"thitran{slug}" in row_compact:
+                    return True
+        return False
+
+    def _narrow_upper_matches_by_group(
+        self, matches: List[Tuple[str, Locator]], unit: UnitInput
+    ) -> List[Tuple[str, Locator]]:
+        """When multiple rows/checkboxes match the same commune on the Upper Secretary portal
+        (e.g. 'UBND xã Thuận An' and 'Đảng ủy xã Thuận An'), narrow by agency packaging group."""
+        if len(matches) <= 1:
+            return matches
+        unit_group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name)
+        if unit_group not in (PackagingGroup.HDND_UBND, PackagingGroup.DANG_MTTQ):
+            return matches
+        narrowed: List[Tuple[str, Locator]] = []
+        for txt, loc in matches:
+            low = txt.lower()
+            is_ubnd = any(
+                k in low for k in ("ủy ban nhân dân", "uỷ ban nhân dân", "ubnd", "hội đồng nhân dân", "hđnd", "chính quyền")
+            )
+            is_dang = any(k in low for k in ("đảng ủy", "đảng uỷ", "mặt trận tổ quốc", "mttq", "khối đảng"))
+            if unit_group == PackagingGroup.HDND_UBND and is_ubnd and not is_dang:
+                narrowed.append((txt, loc))
+            elif unit_group == PackagingGroup.DANG_MTTQ and is_dang and not is_ubnd:
+                narrowed.append((txt, loc))
+        return narrowed if len(narrowed) == 1 else matches
+
+    def _scan_visible_tr_for_upper_commune(self, unit: UnitInput) -> List[Tuple[str, Locator]]:
+        rows = self.page.locator("table tbody tr")
+        matches: List[Tuple[str, Locator]] = []
+        for i in range(rows.count()):
+            r = rows.nth(i)
+            try:
+                txt = normalize_text(r.inner_text())
+                if txt and self._upper_row_matches_commune(txt, unit):
+                    matches.append((txt, r))
+            except Exception:
+                continue
+        return self._narrow_upper_matches_by_group(matches, unit)
+
+    def _find_upper_row_on_approval_queue(
+        self,
+        unit: UnitInput,
+        step: str,
+        timeout_sec: float = 20.0,
+    ) -> Tuple[Optional[Locator], bool]:
+        """Locate the target row on the Upper Secretary (Provincial) portal.
+
+        Returns (row_locator, is_exact_unit_match):
+          - Priority 1: exact unit code row (identical to 2-tier Secretary portal).
+          - Priority 2: unique commune/lower-tier package row matching commune code/locality + group.
+        """
+        # Priority 1: exact unit row
+        exact_row = self._find_unit_tr_on_approval_queue(
+            unit.unit_code, unit_name=unit.excel_meta.unit_name, timeout_sec=timeout_sec
+        )
+        if exact_row is not None:
+            return exact_row, True
+
+        # Priority 2: commune/lower-tier package row (scan visible rows first, then search inputs)
+        self._clear_search_inputs()
+        matches = self._scan_visible_tr_for_upper_commune(unit)
+        if not matches:
+            search_terms: List[str] = []
+            comm_prefix = extract_commune_code_prefix(unit.unit_code)
+            if comm_prefix:
+                search_terms.append(comm_prefix)
+            # Extract original accented locality phrase (e.g. 'Thượng Cát') for Vietnamese search boxes
+            m_loc = re.search(
+                r"\b(?:xã|phường|thị\s+trấn)\s+([^()\-–—,/•·|:\n]+)",
+                normalize_text(unit.excel_meta.unit_name),
+                re.IGNORECASE,
+            )
+            if m_loc:
+                loc_phrase = m_loc.group(1).strip()
+                if loc_phrase and loc_phrase not in search_terms:
+                    search_terms.append(loc_phrase)
+            for loc in extract_explicit_localities(unit.excel_meta.unit_name):
+                if loc and loc not in search_terms:
+                    search_terms.append(loc)
+
+            inputs = self.page.locator('input[placeholder*="Tìm"]')
+            for term in search_terms:
+                for idx in range(inputs.count()):
+                    inp = inputs.nth(idx)
+                    try:
+                        if not inp.is_visible():
+                            continue
+                        inp.fill("")
+                        inp.fill(term)
+                        time.sleep(0.8)
+                        matches = self._scan_visible_tr_for_upper_commune(unit)
+                        if matches:
+                            break
+                        inp.fill("")
+                        time.sleep(0.3)
+                    except Exception:
+                        continue
+                if matches:
+                    break
+
+        if len(matches) == 1:
+            try:
+                matches[0][1].scroll_into_view_if_needed()
+            except Exception:
+                pass
+            return matches[0][1], False
+        if len(matches) > 1:
+            ambig = "; ".join(m[0][:80] for m in matches[:4])
+            raise AutomationError(
+                f"Tìm thấy {len(matches)} dòng trùng khớp cho '{unit.unit_code}' trên tài khoản Bí thư Cấp trên: {ambig}. "
+                f"Dừng để tránh trả nhầm gói!",
+                step=step,
+            )
+        return None, False
+
+    def step2a_upper_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
+        """Step 2A (3-tier mode ONLY): Log into Upper Secretary (Provincial) Web account and
+        return the target unit/commune package down to the Lower Secretary (Commune) account.
+        Executes the exact same Web return operations as Step 2!
+        """
+        step = WorkflowStep.STEP_2A_WEB_UPPER_RETURN.value
+        if unit.upper_secretary_creds is None:
+            raise AutomationError(
+                f"Chế độ 3 cấp yêu cầu tài khoản Bí thư Cấp trên (Dòng 1 trong file .txt) cho '{unit.unit_code}'.",
+                step=step,
+            )
+        return self._return_profile_common(
+            unit=unit,
+            creds=unit.upper_secretary_creds,
+            step=step,
+            is_upper_tier=True,
+            expected_version=expected_version,
+        )
+
+    def step2_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
+        """Step 2 (2-tier Secretary or 3-tier Lower Secretary): Return profile on Web down to unit."""
         step = WorkflowStep.STEP_2_WEB_RETURN.value
-        self.ensure_logged_in(unit.secretary_creds)
+        return self._return_profile_common(
+            unit=unit,
+            creds=unit.secretary_creds,
+            step=step,
+            is_upper_tier=False,
+            expected_version=expected_version,
+        )
+
+    def _return_profile_common(
+        self,
+        unit: UnitInput,
+        creds: Credentials,
+        step: str,
+        is_upper_tier: bool,
+        expected_version: str = "",
+    ) -> Dict[str, Any]:
+        """Shared live-calibrated Web return flow for both Upper Secretary (Step 2A) and Lower Secretary (Step 2B):
+        1. Inspect `/tra-lai-phe-duyet` + `/hang-cho-phe-duyet`.
+        2. If ALREADY returned (`Yêu cầu bổ sung` / `Đã trả về đơn vị` / `Đã trả xuống` / `Bị trả lại`):
+           verify identity & version -> mark step complete (Rule #6).
+        3. If `Chờ phê duyệt` with direct `Trả lại` button -> click `Trả lại` -> enter reason -> confirm.
+        4. If `Đã phê duyệt` inside returned parent package -> `/tra-lai-phe-duyet` -> `Trả gói con xuống cấp dưới`
+           -> select exact matching checkbox -> enter reason -> confirm.
+        5. Re-verify status on `/hang-cho-phe-duyet` actually changed!
+        """
+        tag = "Bước 2A (Cấp trên)" if is_upper_tier else "Bước 2"
+        self.ensure_logged_in(creds, step=step)
 
         # First visit /tra-lai-phe-duyet as required so we inspect any parent returned package context
         self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table")
         returned_page_body = normalize_text(self._safe_body_text())
 
-        # Also inspect exact unit row on /hang-cho-phe-duyet (displays exact code, name, version, status, actions)
+        # Also inspect target row on /hang-cho-phe-duyet (displays exact code, name, version, status, actions)
         self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
-        row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+        is_exact_unit_match = True
+        if is_upper_tier:
+            row, is_exact_unit_match = self._find_upper_row_on_approval_queue(unit, step=step)
+        else:
+            row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+
         if row is None:
+            role_lbl = "Bí thư Cấp trên" if is_upper_tier else "Bí thư"
             raise AutomationError(
-                f"Không tìm thấy đơn vị có mã '{unit.unit_code}' ({unit.excel_meta.unit_name}) "
-                f"trên giao diện Hàng chờ phê duyệt của Bí thư.",
+                f"Không tìm thấy đơn vị/gói tương ứng mã '{unit.unit_code}' ({unit.excel_meta.unit_name}) "
+                f"trên giao diện Hàng chờ phê duyệt của {role_lbl}.",
                 step=step,
             )
 
         row_text = normalize_text(row.inner_text())
-        if not contains_exact_unit_code(row_text, unit.unit_code):
-            raise AutomationError(f"Dòng không khớp mã đơn vị '{unit.unit_code}': {row_text[:200]}", step=step)
-        if not unit_names_match(unit.excel_meta.unit_name, row_text):
-            raise AutomationError(
-                f"Tên đơn vị trên Web không khớp Excel ('{unit.excel_meta.unit_name}'): {row_text[:200]}",
-                step=step,
-            )
+        if is_exact_unit_match:
+            if not contains_exact_unit_code(row_text, unit.unit_code):
+                raise AutomationError(f"Dòng không khớp mã đơn vị '{unit.unit_code}': {row_text[:200]}", step=step)
+            if not unit_names_match(unit.excel_meta.unit_name, row_text):
+                raise AutomationError(
+                    f"Tên đơn vị trên Web không khớp Excel ('{unit.excel_meta.unit_name}'): {row_text[:200]}",
+                    step=step,
+                )
+        else:
+            if not self._upper_row_matches_commune(row_text, unit):
+                raise AutomationError(
+                    f"Dòng gói cấp dưới trên Web Cấp trên không khớp '{unit.unit_code} - {unit.excel_meta.unit_name}': {row_text[:200]}",
+                    step=step,
+                )
 
         ui_version = self._extract_version(row_text)
         row_low = row_text.lower()
@@ -567,51 +780,59 @@ class VTVLWebDriver:
             "chờ đơn vị kê khai lại",
             "đang kê khai",
         ]
-        # Case A: Already returned to unit beforehand (Rule #6)
+        # Case A: Already returned beforehand (Rule #6)
         if any(m in row_low for m in already_returned_markers):
-            if not ui_version:
+            if not ui_version and is_exact_unit_match:
                 raise AutomationError(
-                    f"Hồ sơ '{unit.unit_code}' có trạng thái đã trả về đơn vị nhưng KHÔNG đọc được phiên bản hồ sơ để đối chiếu.",
+                    f"Hồ sơ '{unit.unit_code}' có trạng thái đã trả về nhưng KHÔNG đọc được phiên bản hồ sơ để đối chiếu.",
                     step=step,
                     detail={"row_text": row_text},
                 )
-            if expected_version and ui_version.upper() != expected_version.upper():
+            if expected_version and ui_version and ui_version.upper() != expected_version.upper():
                 raise AutomationError(
                     f"Phiên bản hồ sơ đã trả từ trước ({ui_version}) không khớp phiên bản ghi nhận ({expected_version}).",
                     step=step,
                 )
             self.logger.info(
-                f"[Bước 2] Đơn vị '{unit.unit_code}' ({unit.excel_meta.unit_name}, {ui_version}) "
-                f"đã ở trạng thái trả về đơn vị từ trước và khớp mọi thông tin -> coi Bước 2 hoàn tất."
+                f"[{tag}] '{unit.unit_code}' ({unit.excel_meta.unit_name}, {ui_version or 'gói cấp dưới'}) "
+                f"đã ở trạng thái trả về từ trước và khớp thông tin -> coi {tag} hoàn tất."
             )
             return {
                 "already_returned": True,
                 "profile_version": ui_version,
-                "status_return": f"Đã trả từ trước ({ui_version})",
+                "status_return": f"Đã trả từ trước ({ui_version})" if ui_version else "Đã trả từ trước",
             }
 
-        # Case B: Unit row is 'Chờ phê duyệt' with direct 'Trả lại' button right on the row
+        # Case B: Target row is 'Chờ phê duyệt' with direct 'Trả lại' button right on the row
         row_return_btn = row.locator('button:has-text("Trả lại")').first
         if row_return_btn.count() > 0:
             row_return_btn.scroll_into_view_if_needed()
         if row_return_btn.count() > 0 and row_return_btn.is_visible():
             self.logger.info(
-                f"[Bước 2] Đơn vị '{unit.unit_code}' ({ui_version}) đang 'Chờ phê duyệt' -> bấm 'Trả lại' trực tiếp cho đơn vị..."
+                f"[{tag}] '{unit.unit_code}' ({ui_version or row_text[:60]}) đang 'Chờ phê duyệt' -> bấm 'Trả lại' trực tiếp..."
             )
             row_return_btn.click()
             time.sleep(0.5)
             self._submit_return_dialog(step)
         else:
-            # Case C: Unit is 'Đã phê duyệt' inside a returned parent package -> return via /tra-lai-phe-duyet
+            # Case C: Already 'Đã phê duyệt' inside a returned parent package -> return via /tra-lai-phe-duyet
             self.logger.info(
-                f"[Bước 2] Đơn vị '{unit.unit_code}' ({ui_version}) đang ở trạng thái '{row_text[:80]}' "
+                f"[{tag}] '{unit.unit_code}' ({ui_version}) đang ở trạng thái '{row_text[:80]}' "
                 f"-> sang 'Gói hồ sơ bị trả lại' bấm 'Trả gói con xuống cấp dưới'..."
             )
             self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
             group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name, returned_page_body)
             pkg_kw = "ubnd" if group == PackagingGroup.HDND_UBND else "đảng"
-            pkg_row = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
-            if pkg_row.count() > 0 and pkg_row.is_visible():
+            pkg_row = None
+            if is_upper_tier:
+                upper_ret_matches = self._scan_visible_tr_for_upper_commune(unit)
+                if len(upper_ret_matches) == 1:
+                    pkg_row = upper_ret_matches[0][1]
+            if pkg_row is None:
+                cand_pkg = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
+                if cand_pkg.count() > 0 and cand_pkg.is_visible():
+                    pkg_row = cand_pkg
+            if pkg_row is not None:
                 vbtn = pkg_row.locator('button:has-text("Xem gói")').first
                 if vbtn.count() > 0 and vbtn.is_visible():
                     vbtn.click()
@@ -625,17 +846,17 @@ class VTVLWebDriver:
                 ret_low = self._safe_body_text().lower()
                 if "không có gói nào bị cấp trên trả lại" in ret_low and "đã phê duyệt" in row_low:
                     raise AutomationError(
-                        f"Đơn vị '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt' và xã hiện KHÔNG có gói nào bị cấp trên trả lại (gói đã gửi lên cấp trên).",
+                        f"Đơn vị/gói '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt' và hiện KHÔNG có gói nào bị cấp trên trả lại (gói đã gửi lên cấp trên).",
                         step=step,
                     )
                 raise AutomationError(
-                    f"Không tìm thấy nút trả lại khả dụng cho đơn vị '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
+                    f"Không tìm thấy nút trả lại khả dụng cho '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
                     step=step,
                 )
             sub_ret_btn.click()
             time.sleep(0.6)
 
-            # Inside 'Trả gói con xuống cấp dưới' dialog: match exact unit checkbox via code or unit_names_match
+            # Inside 'Trả gói con xuống cấp dưới' dialog: match exact unit (or unique commune package on upper tier)
             dlg = self._find_first_visible(
                 [
                     '[role="dialog"]:has-text("Trả gói con")',
@@ -662,6 +883,8 @@ class VTVLWebDriver:
                                 matched = contains_exact_unit_code(lbl_txt, unit.unit_code)
                             else:
                                 matched = unit_names_match(unit.excel_meta.unit_name, lbl_txt)
+                            if not matched and is_upper_tier:
+                                matched = self._upper_row_matches_commune(lbl_txt, unit)
                             if matched:
                                 matches.append((lbl_txt, lbl))
                         except Exception:
@@ -676,17 +899,19 @@ class VTVLWebDriver:
                         ]
                         if len(narrow) == 1:
                             matches = narrow
+                        elif is_upper_tier:
+                            matches = self._narrow_upper_matches_by_group(matches, unit)
 
                     if len(matches) == 0:
                         raise AutomationError(
-                            f"Không tìm thấy đơn vị '{unit.unit_code} - {unit.excel_meta.unit_name}' "
+                            f"Không tìm thấy đơn vị/gói '{unit.unit_code} - {unit.excel_meta.unit_name}' "
                             f"trong danh sách gói con của hộp thoại 'Trả gói con xuống cấp dưới'.",
                             step=step,
                         )
                     if len(matches) > 1:
                         ambig = "; ".join(m[0][:80] for m in matches[:4])
                         raise AutomationError(
-                            f"Có {len(matches)} gói con trùng khớp tên '{unit.excel_meta.unit_name}' trong hộp thoại trả gói con: {ambig}. Dừng để tránh trả nhầm!",
+                            f"Có {len(matches)} gói con trùng khớp '{unit.excel_meta.unit_name}' trong hộp thoại trả gói con: {ambig}. Dừng để tránh trả nhầm!",
                             step=step,
                         )
 
@@ -707,7 +932,7 @@ class VTVLWebDriver:
                             f"Không thể tích chọn checkbox gói con '{matched_txt[:100]}'.",
                             step=step,
                         )
-                    self.logger.info(f"[Bước 2] Đã chọn đúng gói con để trả xuống: '{matched_txt[:110]}'")
+                    self.logger.info(f"[{tag}] Đã chọn đúng gói con để trả xuống: '{matched_txt[:110]}'")
 
             self._submit_return_dialog(step)
 
@@ -716,7 +941,10 @@ class VTVLWebDriver:
         confirmed = False
         while time.monotonic() < deadline:
             self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
-            refreshed = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+            if is_upper_tier:
+                refreshed, _ = self._find_upper_row_on_approval_queue(unit, step=step, timeout_sec=12.0)
+            else:
+                refreshed = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
             if refreshed is not None:
                 r_low = normalize_text(refreshed.inner_text()).lower()
                 if any(m in r_low for m in already_returned_markers) or "chờ phê duyệt" not in r_low:
@@ -727,11 +955,11 @@ class VTVLWebDriver:
 
         if not confirmed:
             raise AutomationError(
-                f"Đã xác nhận trả lại hồ sơ '{unit.unit_code}' nhưng trạng thái trên giao diện chưa đổi sang đã trả lại.",
+                f"Đã xác nhận trả lại hồ sơ/gói '{unit.unit_code}' ({tag}) nhưng trạng thái trên giao diện chưa đổi sang đã trả lại.",
                 step=step,
             )
 
-        self.logger.info(f"[Bước 2] Đã xác nhận trả lại hồ sơ '{unit.unit_code}' ({ui_version}) thành công.")
+        self.logger.info(f"[{tag}] Đã xác nhận trả lại hồ sơ/gói '{unit.unit_code}' ({ui_version or 'OK'}) thành công.")
         return {
             "already_returned": False,
             "profile_version": ui_version,
@@ -782,7 +1010,7 @@ class VTVLWebDriver:
     # ------------------------------------------------------------------
     def step9_approve_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
         step = WorkflowStep.STEP_9_WEB_APPROVE.value
-        self.ensure_logged_in(unit.secretary_creds)
+        self.ensure_logged_in(unit.secretary_creds, step=step)
 
         # After Desktop Step 8 submits, server backend takes ~5-30s (or more under load) to process
         # and flip the Web row from 'Đã trả về cấp dưới'/'Đã trả xuống' -> 'Chờ phê duyệt' with 'Phê duyệt' button!
@@ -970,7 +1198,7 @@ class VTVLWebDriver:
         Package ONLY when 100% of created unit profiles in THAT group are `Đã phê duyệt`.
         """
         step = WorkflowStep.STEP_10_WEB_PACKAGE.value
-        self.ensure_logged_in(unit.secretary_creds)
+        self.ensure_logged_in(unit.secretary_creds, step=step)
         self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
 
         row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)

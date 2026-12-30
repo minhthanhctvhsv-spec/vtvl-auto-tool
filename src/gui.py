@@ -132,6 +132,7 @@ class MainWindow(QMainWindow):
         self._worker_thread: Optional[threading.Thread] = None
         self._is_busy = False
         self._current_mode: AppMode = AppMode.DATA_ENTRY
+        self._hierarchy_levels: int = 2
         self._last_match_report: Optional[MatchReport] = None
 
         self._build_ui()
@@ -188,22 +189,51 @@ class MainWindow(QMainWindow):
             top_lay.addWidget(btn)
 
         top_lay.addSpacing(8)
-        sec_pill = QFrame()
-        sec_pill.setObjectName("secretaryPill")
-        sec_pill.setStyleSheet("#secretaryPill { background-color: #DBEAFE; border: 1px solid #60A5FA; border-radius: 4px; }")
-        sec_pill_lay = QHBoxLayout(sec_pill)
-        sec_pill_lay.setContentsMargins(10, 4, 10, 4)
-        self.chk_use_secretary = QCheckBox("Dùng TK Bí thư (chạy Web)")
-        sec_font = self.chk_use_secretary.font()
-        sec_font.setBold(True)
-        self.chk_use_secretary.setFont(sec_font)
-        self.chk_use_secretary.setToolTip(
-            "Tích (mặc định): xử lý cả TK Bí thư (Web) lẫn TK Nhập liệu (App) trên cả 3 chế độ.\n"
-            "Bỏ tích: chỉ xử lý TK Nhập liệu (Desktop App), file thong_tin.txt gồm 2 dòng, không mở Web."
+        tier_pill = QFrame()
+        tier_pill.setObjectName("tierPill")
+        tier_pill.setStyleSheet("#tierPill { background-color: #DBEAFE; border: 1px solid #60A5FA; border-radius: 5px; }")
+        tier_pill_lay = QHBoxLayout(tier_pill)
+        tier_pill_lay.setContentsMargins(8, 3, 6, 3)
+        tier_pill_lay.setSpacing(5)
+
+        lbl_tier = QLabel("Loại cấp:")
+        tier_font = lbl_tier.font()
+        tier_font.setBold(True)
+        lbl_tier.setFont(tier_font)
+        lbl_tier.setStyleSheet("color: #1E3A8A;")
+        tier_pill_lay.addWidget(lbl_tier)
+
+        tier_btn_style = (
+            "QPushButton { padding: 4px 10px; font-weight: bold; border: 1px solid #93C5FD; "
+            "border-radius: 4px; background-color: #FFFFFF; color: #1E3A8A; } "
+            "QPushButton:checked { background-color: #0369A1; color: #FFFFFF; border-color: #075985; } "
+            "QPushButton:hover:!checked { background-color: #EFF6FF; }"
         )
-        self.chk_use_secretary.toggled.connect(self._on_secretary_toggled)
-        sec_pill_lay.addWidget(self.chk_use_secretary)
-        top_lay.addWidget(sec_pill)
+        self.tier_btn_group = QButtonGroup(self)
+        self.tier_btn_group.setExclusive(True)
+        self.btn_tier_2 = QPushButton("2 cấp (1 Bí thư)")
+        self.btn_tier_2.setCheckable(True)
+        self.btn_tier_2.setStyleSheet(tier_btn_style)
+        self.btn_tier_2.setToolTip(
+            "Loại 2 cấp (mặc định): 1 TK Bí thư (Web) + 1 TK Nhập liệu (App).\n"
+            "File thong_tin.txt gồm ĐÚNG 3 dòng: Dòng 1 TK|MK Bí thư, Dòng 2 TK|MK đơn vị, Dòng 3 Mã đơn vị."
+        )
+        self.btn_tier_2.clicked.connect(lambda _chk: self._set_hierarchy_levels(2))
+
+        self.btn_tier_3 = QPushButton("3 cấp (2 Bí thư)")
+        self.btn_tier_3.setCheckable(True)
+        self.btn_tier_3.setStyleSheet(tier_btn_style)
+        self.btn_tier_3.setToolTip(
+            "Loại 3 cấp: 2 TK Bí thư (Cấp trên/Tỉnh trả về + Cấp dưới/Xã trả về, duyệt & đóng gói) + 1 TK Nhập liệu (App).\n"
+            "File thong_tin.txt gồm ĐÚNG 4 dòng: Dòng 1 TK|MK Bí thư Cấp trên, Dòng 2 TK|MK Bí thư Cấp dưới, Dòng 3 TK|MK đơn vị, Dòng 4 Mã đơn vị."
+        )
+        self.btn_tier_3.clicked.connect(lambda _chk: self._set_hierarchy_levels(3))
+
+        self.tier_btn_group.addButton(self.btn_tier_2)
+        self.tier_btn_group.addButton(self.btn_tier_3)
+        tier_pill_lay.addWidget(self.btn_tier_2)
+        tier_pill_lay.addWidget(self.btn_tier_3)
+        top_lay.addWidget(tier_pill)
 
         top_lay.addStretch()
 
@@ -249,6 +279,13 @@ class MainWindow(QMainWindow):
         self.row_excel_src_widget = self._hbox(self.ed_excel_src_dir, self.btn_pick_excel_src, self.btn_match_now)
         self.lbl_excel_src = QLabel("Thư mục Excel kê khai:")
         acc_form.addRow(self.lbl_excel_src, self.row_excel_src_widget)
+
+        self.lbl_upper_sec = QLabel("TK Bí thư Cấp trên (3 cấp):")
+        self.ed_upper_secretary = QLineEdit()
+        self.ed_upper_secretary.setPlaceholderText(
+            "TK_bi_thu_cap_tren | MatKhau — chỉ điền khi ghép file 3 cấp từ Excel (Chế độ 2 đọc trực tiếp dòng 1 thong_tin.txt)"
+        )
+        acc_form.addRow(self.lbl_upper_sec, self.ed_upper_secretary)
 
         acc_opts = QHBoxLayout()
         acc_opts.addWidget(QLabel("Lọc Xã/phường:"))
@@ -596,6 +633,9 @@ class MainWindow(QMainWindow):
         self.bar_mode3.setVisible(is_m3)
         # In Mode 3, '1. Kiểm tra Excel & Đối soát' is already on the primary action bar -> hide duplicate button in Card A
         self.btn_match_now.setVisible(is_m1)
+        show_upper_input = (self._hierarchy_levels == 3) and (is_m1 or is_m3)
+        self.lbl_upper_sec.setVisible(show_upper_input)
+        self.ed_upper_secretary.setVisible(show_upper_input)
 
         if is_m1:
             self._configure_account_table_headers()
@@ -619,21 +659,39 @@ class MainWindow(QMainWindow):
 
         self._collect_config()
 
-    def _on_secretary_toggled(self, checked: bool) -> None:
+    def _set_hierarchy_levels(self, levels: int, emit_log: bool = True) -> None:
+        if self._is_busy:
+            self.btn_tier_3.setChecked(self._hierarchy_levels == 3)
+            self.btn_tier_2.setChecked(self._hierarchy_levels != 3)
+            return
+        levels = 3 if int(levels) == 3 else 2
+        changed = (levels != self._hierarchy_levels)
+        self._hierarchy_levels = levels
+        self.btn_tier_3.setChecked(levels == 3)
+        self.btn_tier_2.setChecked(levels == 2)
+
+        show_upper_input = (levels == 3) and self._current_mode in (AppMode.ACCOUNT_SETUP, AppMode.FULL_PIPELINE)
+        self.lbl_upper_sec.setVisible(show_upper_input)
+        self.ed_upper_secretary.setVisible(show_upper_input)
+
         self._collect_config()
-        mode_txt = "CÓ dùng TK Bí thư (Web + App)" if checked else "KHÔNG dùng TK Bí thư (chỉ Desktop App, 2 dòng)"
-        self.bridge.log_signal.emit("INFO", f"[Cấu hình] Đã chuyển sang: {mode_txt}.")
+        mode_txt = (
+            "3 CẤP (2 TK Bí thư: Cấp trên trả về + Cấp dưới trả/duyệt/đóng gói + 1 TK Nhập liệu, file .txt 4 dòng)"
+            if levels == 3
+            else "2 CẤP (1 TK Bí thư + 1 TK Nhập liệu, file .txt 3 dòng)"
+        )
+        if emit_log and changed:
+            self.bridge.log_signal.emit("INFO", f"[Cấu hình] Đã chuyển sang chế độ: {mode_txt}.")
         if self._current_mode == AppMode.ACCOUNT_SETUP:
             self._reload_account_excel_table()
-        else:
-            # Invalidate cached pre-validated units so 2-line vs 3-line validation is always enforced!
-            if self._validated_units:
-                self._validated_units.clear()
-                self._preview_issues.clear()
-                self._update_queue_selection_buttons()
-                self.lbl_stats.setText(
-                    f"Đã đổi chế độ ({mode_txt}). Bấm '1. Xem trước & Kiểm tra hàng đợi' để xác nhận lại đầu vào."
-                )
+        elif changed and self._validated_units:
+            # Invalidate cached pre-validated units so 3-line vs 4-line validation is always enforced!
+            self._validated_units.clear()
+            self._preview_issues.clear()
+            self._update_queue_selection_buttons()
+            self.lbl_stats.setText(
+                f"Đã đổi sang {mode_txt}. Bấm '1. Xem trước & Kiểm tra hàng đợi' để xác nhận lại đầu vào."
+            )
 
     def _pick_dir(self, line_edit: QLineEdit, title: str) -> None:
         chosen = QFileDialog.getExistingDirectory(self, title, line_edit.text() or str(get_app_base_dir()))
@@ -704,7 +762,10 @@ class MainWindow(QMainWindow):
         self.sp_timeout.setValue(self.config.action_timeout_sec)
         self.sp_stability.setValue(self.config.folder_stability_sec)
         self.sp_cdp.setValue(self.config.cdp_port)
-        self.chk_use_secretary.setChecked(self.config.use_secretary_account)
+        self._hierarchy_levels = 3 if int(getattr(self.config, "hierarchy_levels", 2)) == 3 else 2
+        self.btn_tier_3.setChecked(self._hierarchy_levels == 3)
+        self.btn_tier_2.setChecked(self._hierarchy_levels == 2)
+        self.ed_upper_secretary.setText(getattr(self.config, "upper_secretary_line", "") or "")
         self.chk_chrome.setChecked(self.config.use_installed_chrome)
         self.chk_headless.setChecked(self.config.headless_web)
         self.chk_continue_on_error.setChecked(self.config.continue_on_unit_error)
@@ -739,7 +800,9 @@ class MainWindow(QMainWindow):
             headless_web=self.chk_headless.isChecked(),
             use_installed_chrome=self.chk_chrome.isChecked(),
             continue_on_unit_error=self.chk_continue_on_error.isChecked(),
-            use_secretary_account=self.chk_use_secretary.isChecked(),
+            use_secretary_account=True,
+            hierarchy_levels=self._hierarchy_levels,
+            upper_secretary_line=self.ed_upper_secretary.text().strip(),
             app_mode=self._current_mode.value,
             account_excel_path=self.ed_acc_excel.text().strip(),
             excel_source_dir=self.ed_excel_src_dir.text().strip(),
@@ -765,7 +828,7 @@ class MainWindow(QMainWindow):
             cfg.period_label,
             self._state_manager,
             stability_seconds=cfg.folder_stability_sec,
-            require_secretary=cfg.use_secretary_account,
+            hierarchy_levels=cfg.hierarchy_levels,
         )
 
     # ------------------------------------------------------------------
@@ -826,7 +889,7 @@ class MainWindow(QMainWindow):
             if has_err:
                 err_cnt += 1
                 bg = QColor("#FCE4D6")
-            elif kk_ok and (bt_ok or not self.chk_use_secretary.isChecked()):
+            elif kk_ok and bt_ok:
                 bg = QColor("#E2EFDA")
             elif r.kekhai_password or r.pheduyet_password:
                 bg = QColor("#FFF2CC")
@@ -843,7 +906,7 @@ class MainWindow(QMainWindow):
                 r.bot_status or "Chờ",
                 r.pheduyet_username,
                 _mask_pwd_cell(r.effective_pheduyet_password),
-                r.bt_bot_status or ("Bỏ qua" if not self.chk_use_secretary.isChecked() else "Chờ"),
+                r.bt_bot_status or "Chờ",
                 " | ".join(note_parts[:2]),
             ]
             self._fill_row(idx, vals, bg)
@@ -1033,7 +1096,13 @@ class MainWindow(QMainWindow):
                     logger=logger,
                 )
                 if report.matched:
-                    materialize_du_lieu(report, cfg.data_root_dir, logger=logger)
+                    materialize_du_lieu(
+                        report,
+                        cfg.data_root_dir,
+                        logger=logger,
+                        hierarchy_levels=cfg.hierarchy_levels,
+                        upper_secretary_line=cfg.upper_secretary_line,
+                    )
                 report_xlsx = Path(cfg.report_root_dir) / "doi_soat_ghep_file.xlsx"
                 export_match_report_xlsx(report, report_xlsx)
                 self.bridge.match_done_signal.emit(report, str(report_xlsx))
@@ -1169,7 +1238,13 @@ class MainWindow(QMainWindow):
                     )
                     return
 
-                materialized_folders = materialize_du_lieu(report, cfg.data_root_dir, logger=logger)
+                materialized_folders = materialize_du_lieu(
+                    report,
+                    cfg.data_root_dir,
+                    logger=logger,
+                    hierarchy_levels=cfg.hierarchy_levels,
+                    upper_secretary_line=cfg.upper_secretary_line,
+                )
                 matched_folder_names = {p.name for p in materialized_folders}
 
                 # ---- PHASE 3: Validate & run VTVL declaration workflow sequentially ----
@@ -1179,7 +1254,7 @@ class MainWindow(QMainWindow):
                 all_valid, val_issues = validate_all_folders(
                     cfg.data_root_dir,
                     expected_period=cfg.period_label,
-                    require_secretary=cfg.use_secretary_account,
+                    hierarchy_levels=cfg.hierarchy_levels,
                 )
                 # Filter to the folders materialized in this batch (while keeping dynamic new folders watched!)
                 batch_units = [u for u in all_valid if u.folder_name in matched_folder_names]
@@ -1236,15 +1311,15 @@ class MainWindow(QMainWindow):
         def _worker():
             try:
                 mode_lbl = (
-                    "3 dòng (có TK Bí thư + Web)"
-                    if cfg.use_secretary_account
-                    else "2 dòng (chỉ nhập liệu Desktop App, không mở Web)"
+                    "3 cấp — 4 dòng (TK Bí thư Cấp trên + TK Bí thư Cấp dưới + TK Nhập liệu + Mã ĐV)"
+                    if cfg.hierarchy_levels == 3
+                    else "2 cấp — 3 dòng (TK Bí thư + TK Nhập liệu + Mã ĐV)"
                 )
                 logger.info(f"Đang quét và kiểm tra toàn bộ thư mục con tại: {cfg.data_root_dir} [Chế độ: {mode_lbl}]")
                 valid_units, issues = validate_all_folders(
                     cfg.data_root_dir,
                     expected_period=cfg.period_label,
-                    require_secretary=cfg.use_secretary_account,
+                    hierarchy_levels=cfg.hierarchy_levels,
                 )
                 for u in valid_units:
                     self._state_manager.ensure_unit(u)
@@ -1534,9 +1609,23 @@ class MainWindow(QMainWindow):
         self._init_managers()
         assert self._report_manager and self._state_manager and self._queue_manager
 
-        if cfg.use_secretary_account:
+        if cfg.hierarchy_levels == 3:
             start_modes = [
-                ("Tự động tiếp tục từ bước dở dang (Mặc định)", None),
+                ("Tự động tiếp tục từ bước dở dang (Mặc định — 3 cấp)", None),
+                ("Bước 1: Chạy lại từ đầu (2A Cấp trên → 2B Cấp dưới → App → Duyệt & Đóng gói Cấp dưới)", WorkflowStep.STEP_1_VALIDATE),
+                ("Bước 2A: Trả hồ sơ trên Web (Bí thư Cấp trên / Tỉnh)", WorkflowStep.STEP_2A_WEB_UPPER_RETURN),
+                ("Bước 2B: Trả hồ sơ trên Web (Bí thư Cấp dưới / Xã — Cấp trên đã trả sẵn)", WorkflowStep.STEP_2_WEB_RETURN),
+                ("Bước 3: Đăng nhập & Đồng bộ Desktop App (đã tự trả hồ sơ cả 2 cấp Web)", WorkflowStep.STEP_3_DESKTOP_LOGIN),
+                ("Bước 5: Xóa dữ liệu cũ → Nhập Excel → Nộp → Duyệt → Đóng gói", WorkflowStep.STEP_5_DESKTOP_DELETE),
+                ("Bước 6: Nhập file Excel → Kiểm tra → Nộp → Duyệt → Đóng gói (đã tự xóa dữ liệu cũ)", WorkflowStep.STEP_6_DESKTOP_IMPORT),
+                ("Bước 7: Kiểm tra dữ liệu → Nộp → Duyệt → Đóng gói (đã tự nhập Excel)", WorkflowStep.STEP_7_DESKTOP_VERIFY),
+                ("Bước 8: Giao nộp hồ sơ → Duyệt → Đóng gói (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
+                ("Bước 9: Phê duyệt trên Web (Bí thư Cấp dưới) → Đóng gói (đã tự giao nộp xong trên App)", WorkflowStep.STEP_9_WEB_APPROVE),
+                ("Bước 10: Chỉ kiểm tra đủ đơn vị & Đóng gói gửi Cấp trên (đã tự phê duyệt)", WorkflowStep.STEP_10_WEB_PACKAGE),
+            ]
+        else:
+            start_modes = [
+                ("Tự động tiếp tục từ bước dở dang (Mặc định — 2 cấp)", None),
                 ("Bước 1: Chạy lại từ đầu (làm mới toàn bộ)", WorkflowStep.STEP_1_VALIDATE),
                 ("Bước 2: Trả hồ sơ trên Web (Bí thư)", WorkflowStep.STEP_2_WEB_RETURN),
                 ("Bước 3: Đăng nhập & Đồng bộ Desktop App (đã tự trả hồ sơ Web)", WorkflowStep.STEP_3_DESKTOP_LOGIN),
@@ -1546,16 +1635,6 @@ class MainWindow(QMainWindow):
                 ("Bước 8: Giao nộp hồ sơ → Duyệt → Đóng gói (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
                 ("Bước 9: Phê duyệt trên Web → Đóng gói (đã tự giao nộp xong trên App)", WorkflowStep.STEP_9_WEB_APPROVE),
                 ("Bước 10: Chỉ kiểm tra đủ đơn vị & Đóng gói (đã tự phê duyệt)", WorkflowStep.STEP_10_WEB_PACKAGE),
-            ]
-        else:
-            start_modes = [
-                ("Tự động tiếp tục từ bước dở dang (Mặc định — chỉ Desktop App)", None),
-                ("Bước 1: Chạy lại từ đầu trên App (Bước 1 → 3 → 4 → 5 → 6 → 7 → 8)", WorkflowStep.STEP_1_VALIDATE),
-                ("Bước 3: Đăng nhập & Đồng bộ Desktop App", WorkflowStep.STEP_3_DESKTOP_LOGIN),
-                ("Bước 5: Xóa dữ liệu cũ → Nhập Excel → Kiểm tra → Giao nộp", WorkflowStep.STEP_5_DESKTOP_DELETE),
-                ("Bước 6: Nhập file Excel → Kiểm tra → Giao nộp (đã tự xóa dữ liệu cũ)", WorkflowStep.STEP_6_DESKTOP_IMPORT),
-                ("Bước 7: Kiểm tra dữ liệu → Giao nộp (đã tự nhập Excel)", WorkflowStep.STEP_7_DESKTOP_VERIFY),
-                ("Bước 8: Chỉ Giao nộp hồ sơ (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
             ]
         labels = [m[0] for m in start_modes]
         unit_preview = ", ".join(f"{u.folder_name} ({u.unit_code})" for u in chosen[:4])
@@ -1744,7 +1823,9 @@ class MainWindow(QMainWindow):
         en = not running
         for b in self._mode_buttons.values():
             b.setEnabled(en)
-        self.chk_use_secretary.setEnabled(en)
+        self.btn_tier_2.setEnabled(en)
+        self.btn_tier_3.setEnabled(en)
+        self.ed_upper_secretary.setEnabled(en)
         self.btn_m1_reload.setEnabled(en)
         self.btn_m1_run.setEnabled(en)
         self.btn_m1_resolve.setEnabled(en)

@@ -19,13 +19,23 @@ class FakeWebDriver:
         self.already_returned_codes = set()
         self.group_ready_codes = set()
 
-    def ensure_logged_in(self, creds, force_relogin=False):
+    def ensure_logged_in(self, creds, force_relogin=False, step: str = ""):
         self.calls.append(f"web_login:{creds.username}:{force_relogin}")
+
+    def close(self) -> None:
+        self.calls.append("web_close")
 
     def capture_screenshot(self, path: Path) -> str:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"PNG")
         return str(path)
+
+    def step2a_upper_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict:
+        upper_user = unit.upper_secretary_creds.username if unit.upper_secretary_creds else ""
+        self.calls.append(f"step2a_upper:{upper_user}:{unit.unit_code}")
+        if unit.unit_code in self.already_returned_codes:
+            return {"already_returned": True, "profile_version": "V1", "status_return": "Đã trả từ trước (V1)"}
+        return {"already_returned": False, "profile_version": "V1", "status_return": "Đã trả lại thành công (V1)"}
 
     def step2_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict:
         self.calls.append(f"step2:{unit.unit_code}")
@@ -314,7 +324,7 @@ def test_manual_half_done_resume_and_server_sync_safety_guard(tmp_path: Path):
     eng1 = WorkflowEngine(cfg, sm, rm, qm1, logger, web_driver=web1, desktop_driver=desk1)
     assert eng1.run_all(prevalidated_units=[units[0]], auto_watch_new_folders=False) is True
     assert desk1.calls == []  # Never touched Desktop App!
-    assert web1.calls == ["step9:CP-T01X09952.00.U001", "step10:CP-T01X09952.00.U001"]
+    assert [c for c in web1.calls if c != "web_close"] == ["step9:CP-T01X09952.00.U001", "step10:CP-T01X09952.00.U001"]
     assert sm.get("CP-T01X09952.00.U001").overall_status == UnitStatus.COMPLETED.value
 
     # Case 2: Resuming at STEP_7 when Desktop App had to login fresh & sync from server (synced_from_server=True)
@@ -335,37 +345,84 @@ def test_manual_half_done_resume_and_server_sync_safety_guard(tmp_path: Path):
     assert sm.get("CP-T01X09952.00.U002").overall_status == UnitStatus.COMPLETED.value
 
 
-def test_desktop_only_mode_skips_all_web_steps_never_opens_browser(tmp_path: Path):
+def test_three_tier_workflow_upper_return_then_shortened_lower_approve_package(tmp_path: Path):
+    import openpyxl
+
     data_dir = tmp_path / "DU_LIEU"
     rep_dir = tmp_path / "BAO_CAO"
-    f1 = create_unit_folder(data_dir, "DON_VI_001", unit_code="CP-T01X09952.00.U001", excel_name="U001.xlsx")
-    # Convert to 2-line desktop-only format
-    (f1 / "thong_tin.txt").write_text("dv_u1 | dv_p1\nCP-T01X09952.00.U001\n", encoding="utf-8")
+    create_unit_folder(
+        data_dir,
+        "DON_VI_001",
+        unit_code="CP-T01X09952.00.U001",
+        excel_name="U001.xlsx",
+        bi_thu_cap_tren="bt_tinh | MatKhauTinh123",
+        bi_thu="bt_xa | MatKhauXa123",
+        nhap_lieu="dv_u1 | dv_p1",
+    )
+    create_unit_folder(
+        data_dir,
+        "DON_VI_002",
+        unit_code="CP-T01X09952.00.U002",
+        excel_name="U002.xlsx",
+        bi_thu_cap_tren="bt_tinh | MatKhauTinh123",
+        bi_thu="bt_xa | MatKhauXa123",
+        nhap_lieu="dv_u2 | dv_p2",
+    )
 
     cfg = RunConfig(
         data_root_dir=str(data_dir),
         report_root_dir=str(rep_dir),
         retry_delay_sec=1,
-        use_secretary_account=False,
+        hierarchy_levels=3,
     )
     rm = ReportManager(str(rep_dir))
     sm = StateManager(rm.state_file)
-    qm = QueueManager(str(data_dir), cfg.period_label, sm, stability_seconds=1, require_secretary=False)
+    qm = QueueManager(str(data_dir), cfg.period_label, sm, stability_seconds=1, hierarchy_levels=3)
     logger = setup_logger(rm.log_file)
 
     web = FakeWebDriver()
+    web.group_ready_codes.add("CP-T01X09952.00.U002")
     desk = FakeDesktopDriver()
     engine = WorkflowEngine(cfg, sm, rm, qm, logger, web_driver=web, desktop_driver=desk)
 
     assert engine.run_all() is True
-    assert web.calls == []  # Web browser was NEVER called!
-    assert "step3:CP-T01X09952.00.U001:preserve=False" in desk.calls
-    assert "step5:CP-T01X09952.00.U001" in desk.calls
-    assert "step6:CP-T01X09952.00.U001" in desk.calls
-    assert "step8:CP-T01X09952.00.U001" in desk.calls
-    st = sm.get("CP-T01X09952.00.U001")
-    assert st.overall_status == UnitStatus.COMPLETED.value
-    assert "không dùng TK Bí thư" in st.status_return
-    assert "không dùng TK Bí thư" in st.status_approve
-    assert "chỉ nhập liệu trên App" in st.status_package
-    assert st.receipt_number == "BN-U001"
+
+    # Verify exact shortened 3-tier order for U001:
+    # Step 2A (upper) -> web_close (session isolation!) -> Step 2B (lower) -> Steps 3..8 -> Step 9 (lower) -> Step 10 (lower)
+    # and NEVER calls upper secretary again at the end!
+    u1_2a_idx = web.calls.index("step2a_upper:bt_tinh:CP-T01X09952.00.U001")
+    u1_2b_idx = web.calls.index("step2:CP-T01X09952.00.U001")
+    u1_9_idx = web.calls.index("step9:CP-T01X09952.00.U001")
+    u1_10_idx = web.calls.index("step10:CP-T01X09952.00.U001")
+    assert u1_2a_idx < u1_2b_idx < u1_9_idx < u1_10_idx
+    assert "web_close" in web.calls[u1_2a_idx + 1 : u1_2b_idx]
+    assert web.calls.count("step2a_upper:bt_tinh:CP-T01X09952.00.U001") == 1
+
+    st1 = sm.get("CP-T01X09952.00.U001")
+    st2 = sm.get("CP-T01X09952.00.U002")
+    assert st1.overall_status == UnitStatus.COMPLETED.value
+    assert st1.upper_secretary_user == "bt_tinh"
+    assert st1.secretary_user == "bt_xa"
+    assert "Đã trả lại thành công" in st1.status_upper_return
+    assert "Đã trả lại thành công" in st1.status_return
+    assert "Đã phê duyệt" in st1.status_approve
+    assert st2.overall_status == UnitStatus.COMPLETED.value
+    assert "Đã đóng gói" in st2.status_package
+
+    # Verify ket_qua.xlsx displays both Upper & Lower secretary info cleanly
+    wb = openpyxl.load_workbook(rm.excel_file, data_only=True)
+    ws = wb.active
+    row2_vals = [ws.cell(row=2, column=c).value for c in range(1, 16)]
+    wb.close()
+    assert any("Cấp trên: bt_tinh" in str(v or "") and "Cấp dưới: bt_xa" in str(v or "") for v in row2_vals)
+    assert any("Cấp trên:" in str(v or "") and "Cấp dưới:" in str(v or "") for v in row2_vals)
+
+    # Verify resuming a 3-tier unit whose STEP_2_WEB_RETURN is already done skips STEP_2A_WEB_UPPER_RETURN!
+    sm.set_start_step("CP-T01X09952.00.U001", WorkflowStep.STEP_6_DESKTOP_IMPORT)
+    assert sm.next_step_for("CP-T01X09952.00.U001", hierarchy_levels=3) == WorkflowStep.STEP_6_DESKTOP_IMPORT
+    # And in 2-tier mode, STEP_2A_WEB_UPPER_RETURN is ALWAYS skipped!
+    sm.reset_unit("CP-T01X09952.00.U001")
+    assert sm.next_step_for("CP-T01X09952.00.U001", hierarchy_levels=2) == WorkflowStep.STEP_1_VALIDATE
+    sm.mark_step_completed("CP-T01X09952.00.U001", WorkflowStep.STEP_1_VALIDATE)
+    assert sm.next_step_for("CP-T01X09952.00.U001", hierarchy_levels=2) == WorkflowStep.STEP_2_WEB_RETURN
+    assert sm.next_step_for("CP-T01X09952.00.U001", hierarchy_levels=3) == WorkflowStep.STEP_2A_WEB_UPPER_RETURN

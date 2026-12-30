@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 
 APP_TITLE = "VTVL Auto Tool — Tự động hóa xử lý hồ sơ kê khai VTVL"
-APP_VERSION = "2.0.9"
+APP_VERSION = "2.1.0"
 GITHUB_REPO = "minhthanhctvhsv-spec/vtvl-auto-tool"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DEFAULT_ADMIN_USERS_URL = "https://kekhaivtvl.dcs.vn/nguoi-dung"
@@ -101,6 +101,7 @@ DELETE_FORM_ORDER = [
 
 class WorkflowStep(str, Enum):
     STEP_1_VALIDATE = "STEP_1_VALIDATE"
+    STEP_2A_WEB_UPPER_RETURN = "STEP_2A_WEB_UPPER_RETURN"
     STEP_2_WEB_RETURN = "STEP_2_WEB_RETURN"
     STEP_3_DESKTOP_LOGIN = "STEP_3_DESKTOP_LOGIN"
     STEP_4_DESKTOP_SYNC = "STEP_4_DESKTOP_SYNC"
@@ -114,6 +115,7 @@ class WorkflowStep(str, Enum):
 
 ORDERED_STEPS = [
     WorkflowStep.STEP_1_VALIDATE,
+    WorkflowStep.STEP_2A_WEB_UPPER_RETURN,
     WorkflowStep.STEP_2_WEB_RETURN,
     WorkflowStep.STEP_3_DESKTOP_LOGIN,
     WorkflowStep.STEP_4_DESKTOP_SYNC,
@@ -127,14 +129,15 @@ ORDERED_STEPS = [
 
 STEP_DISPLAY_NAMES = {
     WorkflowStep.STEP_1_VALIDATE: "Bước 1: Kiểm tra file & đối chiếu",
-    WorkflowStep.STEP_2_WEB_RETURN: "Bước 2: Trả hồ sơ trên Web (Bí thư)",
+    WorkflowStep.STEP_2A_WEB_UPPER_RETURN: "Bước 2A: Trả hồ sơ trên Web (Bí thư Cấp trên)",
+    WorkflowStep.STEP_2_WEB_RETURN: "Bước 2: Trả hồ sơ trên Web (Bí thư Cấp dưới)",
     WorkflowStep.STEP_3_DESKTOP_LOGIN: "Bước 3: Đăng nhập Desktop App",
     WorkflowStep.STEP_4_DESKTOP_SYNC: "Bước 4: Đồng bộ từ máy chủ",
     WorkflowStep.STEP_5_DESKTOP_DELETE: "Bước 5: Xóa dữ liệu cũ (11 biểu ngược)",
     WorkflowStep.STEP_6_DESKTOP_IMPORT: "Bước 6: Nhập file Excel & kết chuyển",
     WorkflowStep.STEP_7_DESKTOP_VERIFY: "Bước 7: Kiểm tra dữ liệu & điều kiện gửi",
     WorkflowStep.STEP_8_DESKTOP_SUBMIT: "Bước 8: Giao nộp lại & ghi số biên nhận",
-    WorkflowStep.STEP_9_WEB_APPROVE: "Bước 9: Phê duyệt trên Web (Bí thư)",
+    WorkflowStep.STEP_9_WEB_APPROVE: "Bước 9: Phê duyệt trên Web (Bí thư Cấp dưới)",
     WorkflowStep.STEP_10_WEB_PACKAGE: "Bước 10: Kiểm tra đủ đơn vị nhóm & đóng gói",
 }
 

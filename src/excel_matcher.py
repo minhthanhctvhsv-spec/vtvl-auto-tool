@@ -23,7 +23,7 @@ from openpyxl.styles import Font, PatternFill
 from .account_excel_store import AccountExcelStore, _norm_header
 from .account_models import AccountRow, MatchItem, MatchReport, MatchStatus
 from .constants import FILE_UNIT_INFO_DEFAULT
-from .validator import UNIT_CODE_REGEX, strip_vietnamese_accents
+from .validator import UNIT_CODE_REGEX, parse_credentials_line, strip_vietnamese_accents
 
 IGNORED_FILENAMES_CF = frozenset({"ket_qua.xlsx", "doi_soat_ghep_file.xlsx", "vtvl_sheet_mau.xlsx"})
 
@@ -288,13 +288,28 @@ def materialize_du_lieu(
     report: MatchReport,
     du_lieu_dir: str | Path,
     logger: Optional[logging.Logger] = None,
+    hierarchy_levels: int = 2,
+    upper_secretary_line: str = "",
 ) -> List[Path]:
     """Generate/update clean unit subfolders inside `du_lieu_dir` for every MATCHED unit.
 
     Idempotent: updates existing folder for the same unit_code instead of creating duplicates.
-    Ensures each unit folder has exactly ONE .xlsx and a clean thong_tin.txt (3 lines or 2 lines).
+    Ensures each unit folder has exactly ONE .xlsx and a clean thong_tin.txt:
+      - 2 cấp (default): 3 lines (Bí thư | MK, Nhập liệu | MK, Mã đơn vị)
+      - 3 cấp: 4 lines (Bí thư Cấp trên | MK, Bí thư Cấp dưới | MK, Nhập liệu | MK, Mã đơn vị)
     """
     log = logger or logging.getLogger("vtvl_auto")
+    levels = 3 if int(hierarchy_levels) == 3 else 2
+    upper_creds_clean = ""
+    if levels == 3:
+        raw_up = (upper_secretary_line or "").strip()
+        if not raw_up:
+            raise ValueError(
+                "Đang chọn chế độ '3 cấp' nhưng chưa nhập tài khoản Bí thư Cấp trên (Tỉnh) theo định dạng 'TK | MK'!"
+            )
+        parsed_up = parse_credentials_line(raw_up, "TK Bí thư Cấp trên (Tỉnh)")
+        upper_creds_clean = f"{parsed_up.username} | {parsed_up.password}"
+
     root = Path(du_lieu_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
     created_folders: List[Path] = []
@@ -310,15 +325,17 @@ def materialize_du_lieu(
         unit_folder = existing if existing is not None else (root / make_unit_folder_name(item.doc_code, item.unit_name))
         unit_folder.mkdir(parents=True, exist_ok=True)
 
-        # Write thong_tin.txt (3 lines when use_secretary=True, strict 2 lines when False)
-        if report.use_secretary:
+        # Write thong_tin.txt (4 lines for 3 cấp, 3 lines for 2 cấp)
+        if levels == 3:
             content = (
+                f"{upper_creds_clean}\n"
                 f"{item.pheduyet_username} | {item.pheduyet_password}\n"
                 f"{item.kekhai_username} | {item.kekhai_password}\n"
                 f"{item.doc_code}\n"
             )
         else:
             content = (
+                f"{item.pheduyet_username} | {item.pheduyet_password}\n"
                 f"{item.kekhai_username} | {item.kekhai_password}\n"
                 f"{item.doc_code}\n"
             )

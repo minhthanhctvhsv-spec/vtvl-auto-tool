@@ -104,12 +104,23 @@ def test_reconcile_and_materialize_all_cases(tmp_path: Path):
     assert folders2 == folders
     assert len([p for p in du_lieu.iterdir() if p.is_dir()]) == 1
 
-    # Test 2-line Desktop-only materialization when use_secretary=False
-    report_no_bt = reconcile_accounts_with_excels(acc_xlsx, src_dir, use_secretary=False)
-    du_lieu_2 = tmp_path / "DU_LIEU_NO_BT"
-    f2 = materialize_du_lieu(report_no_bt, du_lieu_2)
-    txt2 = (f2[0] / FILE_UNIT_INFO_DEFAULT).read_text(encoding="utf-8").splitlines()
-    assert txt2 == [
+    # Test 3-tier 4-line materialization with Upper Secretary line (and reject missing upper line)
+    import pytest
+
+    du_lieu_3 = tmp_path / "DU_LIEU_3CAP"
+    with pytest.raises(ValueError, match="Bí thư Cấp trên"):
+        materialize_du_lieu(report, du_lieu_3, hierarchy_levels=3, upper_secretary_line="")
+
+    f3 = materialize_du_lieu(
+        report,
+        du_lieu_3,
+        hierarchy_levels=3,
+        upper_secretary_line="pheduyet_tinh_mau | MatKhauTinh@2026",
+    )
+    txt3 = (f3[0] / FILE_UNIT_INFO_DEFAULT).read_text(encoding="utf-8").splitlines()
+    assert txt3 == [
+        "pheduyet_tinh_mau | MatKhauTinh@2026",
+        "pheduyet_xamaua | MatKhauMau@2026#&",
         "kekhai_xamaua_ttdvth | MatKhauMau@2026#!",
         "CP-T01X00001.00.U003",
     ]
