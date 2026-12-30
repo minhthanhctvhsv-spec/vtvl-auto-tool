@@ -417,6 +417,9 @@ def launch_chrome_debug(
             str(chrome),
             f"--remote-debugging-port={int(cdp_port)}",
             f"--user-data-dir={prof}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--start-maximized",
             target_url,
         ],
         close_fds=True,
@@ -509,10 +512,7 @@ class AdminWebDriver:
         ok, _ = check_cdp_status(self._cdp_url, timeout=2.0)
         if not ok:
             if not auto_launch:
-                raise AdminWebError(
-                    f"Chưa kết nối được Chrome Quản trị tại {self._cdp_url}. "
-                    "Hãy bấm nút 'Mở Chrome Quản trị (9222)' và đăng nhập tài khoản quản trị thành phố trước!"
-                )
+                raise AdminWebError(f"Chưa kết nối được Chrome Quản trị tại {self._cdp_url}.")
             port = self._cdp_port_from_url()
             self._logger.info(
                 "[Admin Web] Chrome Quản trị (cổng %d) chưa mở -> tự động mở Google Chrome tới %s ...",

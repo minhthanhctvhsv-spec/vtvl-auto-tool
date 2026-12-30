@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,7 +38,6 @@ from PySide6.QtWidgets import (
 from .account_excel_store import AccountExcelStore, create_account_template_xlsx
 from .account_models import AccountProcessStatus, AccountRow, MatchReport
 from .account_workflow import AccountSetupSummary, AccountWorkflowEngine
-from .admin_web_driver import check_cdp_status, launch_chrome_debug
 from .config_manager import load_config, save_config
 from .constants import (
     APP_MODE_LABELS,
@@ -92,7 +91,6 @@ class WorkerBridge(QObject):
     update_progress_signal = Signal(int, int)
     update_download_done_signal = Signal(object, bool, str)
     # v2.0.0 Mode 1 / Mode 3 signals
-    cdp_status_signal = Signal(bool, str)
     account_table_refresh_signal = Signal()
     account_op_done_signal = Signal(bool, str)
     match_done_signal = Signal(object, str)
@@ -117,7 +115,6 @@ class MainWindow(QMainWindow):
         self.bridge.update_check_done_signal.connect(self._on_update_check_done)
         self.bridge.update_progress_signal.connect(self._on_update_progress)
         self.bridge.update_download_done_signal.connect(self._on_update_download_done)
-        self.bridge.cdp_status_signal.connect(self._on_cdp_status_updated)
         self.bridge.account_table_refresh_signal.connect(self._reload_account_excel_table)
         self.bridge.account_op_done_signal.connect(self._on_account_op_done)
         self.bridge.match_done_signal.connect(self._on_match_done)
@@ -135,7 +132,6 @@ class MainWindow(QMainWindow):
         self._is_busy = False
         self._current_mode: AppMode = AppMode.DATA_ENTRY
         self._last_match_report: Optional[MatchReport] = None
-        self._cdp_probing = False
 
         self._build_ui()
         self._load_config_into_ui()
@@ -143,13 +139,6 @@ class MainWindow(QMainWindow):
         # Emergency stop global hotkey Ctrl+Shift+Q
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+Q"), self)
         shortcut.activated.connect(self._on_emergency_stop)
-
-        # Lightweight non-blocking Chrome Debug CDP status poller (every 4s when in Mode 1 or 3)
-        self._cdp_timer = QTimer(self)
-        self._cdp_timer.setInterval(4000)
-        self._cdp_timer.timeout.connect(self._poll_cdp_async)
-        self._cdp_timer.start()
-        self._poll_cdp_async()
 
     def lbl_stats_set_safe(self, text: str) -> None:
         self.lbl_stats.setText(text)
@@ -205,17 +194,6 @@ class MainWindow(QMainWindow):
         top_lay.addWidget(self.chk_use_secretary)
 
         top_lay.addStretch()
-
-        self.lbl_cdp = QLabel("○ Chrome Quản trị (9222): Đang kiểm tra...")
-        self.lbl_cdp.setStyleSheet("font-weight: bold; color: #64748B; border: none; background: transparent;")
-        top_lay.addWidget(self.lbl_cdp)
-
-        self.btn_open_chrome_admin = QPushButton("Mở Chrome Quản trị (9222)")
-        self.btn_open_chrome_admin.setStyleSheet(
-            "QPushButton { background-color: #2563EB; color: white; font-weight: bold; padding: 5px 10px; border-radius: 4px; }"
-        )
-        self.btn_open_chrome_admin.clicked.connect(self._on_open_chrome_admin)
-        top_lay.addWidget(self.btn_open_chrome_admin)
 
         self.btn_update = QPushButton("Cập nhật phần mềm")
         self.btn_update.setStyleSheet(
@@ -604,8 +582,6 @@ class MainWindow(QMainWindow):
         self.bar_mode1.setVisible(is_m1)
         self.bar_mode2.setVisible(is_m2)
         self.bar_mode3.setVisible(is_m3)
-        self.lbl_cdp.setVisible(is_m1 or is_m3)
-        self.btn_open_chrome_admin.setVisible(is_m1 or is_m3)
 
         if is_m1:
             self._configure_account_table_headers()
@@ -766,46 +742,6 @@ class MainWindow(QMainWindow):
             stability_seconds=cfg.folder_stability_sec,
             require_secretary=cfg.use_secretary_account,
         )
-
-    # ------------------------------------------------------------------
-    # Admin Chrome Debug (CDP 9222) Poller & Launcher
-    # ------------------------------------------------------------------
-    def _poll_cdp_async(self) -> None:
-        if self._cdp_probing or self._current_mode == AppMode.DATA_ENTRY:
-            return
-        self._cdp_probing = True
-        cdp_url = f"http://127.0.0.1:{self.sp_cdp.value()}"
-
-        def _probe():
-            try:
-                ok, browser = check_cdp_status(cdp_url, timeout=1.2)
-                self.bridge.cdp_status_signal.emit(ok, browser)
-            finally:
-                self._cdp_probing = False
-
-        threading.Thread(target=_probe, daemon=True).start()
-
-    def _on_cdp_status_updated(self, ok: bool, browser: str) -> None:
-        port = self.sp_cdp.value()
-        if ok:
-            self.lbl_cdp.setText(f"● Chrome Quản trị ({port}): Sẵn sàng")
-            self.lbl_cdp.setStyleSheet("font-weight: bold; color: #15803D; border: none; background: transparent;")
-        else:
-            self.lbl_cdp.setText(f"○ Chrome Quản trị ({port}): Chưa mở")
-            self.lbl_cdp.setStyleSheet("font-weight: bold; color: #B45309; border: none; background: transparent;")
-
-    def _on_open_chrome_admin(self) -> None:
-        port = self.sp_cdp.value()
-        try:
-            launch_chrome_debug(cdp_port=port)
-            self.bridge.log_signal.emit(
-                "INFO",
-                f"[Chrome Quản trị] Đã mở Google Chrome Debug (port {port}). "
-                "Hãy đăng nhập thủ công tài khoản quản trị thành phố trên cửa sổ Chrome vừa mở!",
-            )
-            QTimer.singleShot(1500, self._poll_cdp_async)
-        except Exception as exc:
-            QMessageBox.critical(self, "Không mở được Chrome Quản trị", str(exc))
 
     # ------------------------------------------------------------------
     # MODE 1: Account Excel Preview, Temp Pwd + Password Change, Utilities
@@ -1928,7 +1864,6 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event) -> None:
-        self._cdp_timer.stop()
         if self._account_engine is not None:
             try:
                 self._account_engine.request_stop()
