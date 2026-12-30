@@ -1,5 +1,5 @@
 =======================================================================
-  VTVL AUTO TOOL v2.2.1 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v2.2.2 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON, KHÔNG CẦN GOOGLE SHEETS)
@@ -28,7 +28,11 @@
        và tự lan truyền đủ cho mọi đơn vị cùng xã.
 
    [Chế độ 2 — Nhập liệu]
-   - Chạy từ thư mục DU_LIEU/ (mỗi thư mục con có 1 file thong_tin.txt và 1 file .xlsx kê khai):
+   - Chọn 1 trong 2 "Nguồn đầu vào Nhập liệu":
+     (A) "Thư mục DU_LIEU chuẩn": chạy từ các thư mục con (mỗi thư mục có 1 thong_tin.txt + 1 .xlsx):
+     (B) "Excel TK/MK + Thư mục file kê khai": chọn File Excel TK/MK (đã có mật khẩu) + Thư mục
+         chứa file kê khai lộn xộn (+ điền 1 dòng TK Bí thư Cấp trên nếu chạy 3 cấp) -> bấm
+         "① Ghép & Kiểm tra hàng đợi" để tự ghép và nạp thẳng hàng đợi (KHÔNG chạy bước đổi MK).
      * Loại "2 cấp (1 Bí thư)" (mặc định): file .txt gồm ĐÚNG 3 dòng:
          Dòng 1: TK_bi_thu | MatKhau
          Dòng 2: TK_nhap_lieu | MatKhau

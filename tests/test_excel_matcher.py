@@ -127,3 +127,17 @@ def test_reconcile_and_materialize_all_cases(tmp_path: Path):
 
     out_rep = export_match_report_xlsx(report, tmp_path / "doi_soat_ghep_file.xlsx")
     assert out_rep.exists()
+
+
+def test_run_config_data_entry_input_source_roundtrip():
+    from src.models import RunConfig
+
+    cfg_def = RunConfig.from_dict({})
+    assert cfg_def.data_entry_input_source == "FOLDER"
+
+    cfg_xl = RunConfig.from_dict({"data_entry_input_source": "excel"})
+    assert cfg_xl.data_entry_input_source == "EXCEL"
+    assert RunConfig.from_dict(cfg_xl.to_dict()).data_entry_input_source == "EXCEL"
+
+    cfg_bad = RunConfig.from_dict({"data_entry_input_source": "unknown"})
+    assert cfg_bad.data_entry_input_source == "FOLDER"

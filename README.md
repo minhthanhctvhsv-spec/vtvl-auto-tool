@@ -1,4 +1,4 @@
-# VTVL Auto Tool v2.2.1 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
+# VTVL Auto Tool v2.2.2 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
 
 Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sheets**) tích hợp **3 chế độ hoạt động** trên cùng một giao diện:
 
@@ -8,7 +8,9 @@ Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sh
    - Đổi MK **TK Bí thư (`pheduyet`)** qua trình duyệt **Web ẩn danh cô lập** và đổi MK **TK Nhập liệu (`kekhai`)** trên **Desktop App (`vtvl-desktop.exe`)** (tự đăng xuất ngay sau khi đổi xong từng tài khoản).
    - Tự xoay hậu tố `!, &, $, #` khi gặp lỗi *trùng 5 mật khẩu gần nhất* và **cập nhật trực tiếp mật khẩu thực tế vào file Excel** (đồng bộ cả `MK đơn vị` / `MK bí thư` lẫn `Bot_Applied_Password` / `BT_Bot_Applied_Password`, lan truyền đủ cho mọi dòng cùng xã).
    - Kèm 2 tiện ích phụ: **`Tự dò TK (F/K)`** và **`Lấy Mã cơ quan (/to-chuc)`**.
-2. **Chế độ 2 — Nhập liệu** (hỗ trợ **2 cấp** và **3 cấp**):
+2. **Chế độ 2 — Nhập liệu** (hỗ trợ **2 cấp** và **3 cấp**, chọn trực tiếp **2 nguồn đầu vào**):
+   - **Nguồn `Thư mục DU_LIEU chuẩn`**: đọc các thư mục con gồm 1 `thong_tin.txt` + 1 file `.xlsx` kê khai.
+   - **Nguồn `Excel TK/MK + Thư mục file kê khai`** *(mới)*: chọn trực tiếp **File Excel TK/MK** (đã có mật khẩu) + **Thư mục chứa các file kê khai lộn xộn** (kèm 1 dòng `TK Bí thư Cấp trên` nếu chạy 3 cấp) → bấm **`① Ghép & Kiểm tra hàng đợi`** để tự ghép vào `DU_LIEU` và nạp thẳng hàng đợi Nhập liệu (**không chạy bước Lấy/Đổi mật khẩu**).
    - **Loại 2 cấp (`1 Bí thư` — mặc định)**: `thong_tin.txt` gồm **3 dòng** (`TK_bi_thu | MK`, `TK_nhap_lieu | MK`, `Ma_don_vi`). Chạy tuần tự 10 bước: kiểm tra đầu vào → trả hồ sơ trên Web → đăng nhập & đồng bộ Desktop App → xóa dữ liệu cũ theo thứ tự ngược 11 biểu → nạp Excel & kết chuyển → kiểm tra dữ liệu → giao nộp ghi biên nhận → phê duyệt trên Web → đóng gói độc lập 2 nhóm (`HĐND + UBND xã` và `Đảng ủy + MTTQ xã`).
    - **Loại 3 cấp (`2 Bí thư`)**: `thong_tin.txt` gồm **4 dòng** (`TK_bi_thu_cap_tren | MK`, `TK_bi_thu_cap_duoi | MK`, `TK_nhap_lieu | MK`, `Ma_don_vi`). Thêm **Bước 2A** đăng nhập TK Bí thư Cấp trên (Tỉnh) để trả hồ sơ/gói xuống cấp dưới (tự đóng trình duyệt cô lập phiên trước khi vào Bước 2B), sau đó chạy y hệt quy trình rút gọn 2 cấp ở TK Bí thư Cấp dưới và kết thúc sau Bước 10 (duyệt & đóng gói gửi lên cấp trên).
    - Hỗ trợ chạy lại tối đa 3 lần khi lỗi rồi chuyển đơn vị kế tiếp, chạy đơn vị đang chọn (kèm chọn bước chạy tiếp), xóa khỏi hàng đợi, quét thêm thư mục mới trong khi đang chạy.

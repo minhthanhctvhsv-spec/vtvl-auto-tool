@@ -119,6 +119,8 @@ class RunConfig:
     upper_secretary_line: str = ""
     # v2.0.0 unified 3-mode + local Excel account setup settings
     app_mode: str = AppMode.DATA_ENTRY.value
+    # v2.2.2 Mode 2 input source: "FOLDER" (DU_LIEU chuẩn) or "EXCEL" (Excel TK/MK + Thư mục file kê khai)
+    data_entry_input_source: str = "FOLDER"
     account_excel_path: str = ""
     account_sheet_name: str = ""
     excel_source_dir: str = ""
@@ -139,6 +141,8 @@ class RunConfig:
         hl = filtered.get("hierarchy_levels", 2)
         filtered["hierarchy_levels"] = 3 if str(hl).strip() in ("3", "3_CAP") else 2
         filtered["use_secretary_account"] = True
+        src_mode = str(filtered.get("data_entry_input_source", "FOLDER") or "FOLDER").strip().upper()
+        filtered["data_entry_input_source"] = "EXCEL" if src_mode == "EXCEL" else "FOLDER"
         return cls(**filtered)
 
 
