@@ -246,3 +246,43 @@ def test_detect_auth_screen_dashboard_with_2_edits_never_misclassified_as_login(
     assert drv._detect_auth_screen() == DesktopAuthScreen.DASHBOARD
 
 
+def test_web_driver_falls_back_to_system_chrome_when_playwright_chromium_missing(monkeypatch):
+    """Even if old config.json has use_installed_chrome=False and ms-playwright Chromium is missing,
+    VTVLWebDriver.start() MUST automatically fall back to Google Chrome / Edge instead of failing!
+    """
+    import src.web_driver as wd_mod
+
+    launch_calls = []
+    fake_page = MagicMock()
+    fake_page.is_closed.return_value = False
+    fake_ctx = MagicMock()
+    fake_ctx.new_page.return_value = fake_page
+    fake_browser = MagicMock()
+    fake_browser.new_context.return_value = fake_ctx
+
+    def fake_launch(**kwargs):
+        launch_calls.append(kwargs)
+        if "channel" not in kwargs and "executable_path" not in kwargs:
+            raise RuntimeError("Executable doesn't exist at ms-playwright/chromium-1260/chrome.exe")
+        if kwargs.get("channel") == "chrome":
+            return fake_browser
+        raise RuntimeError("unexpected")
+
+    fake_pw = MagicMock()
+    fake_pw.chromium.launch.side_effect = fake_launch
+    fake_pw_cm = MagicMock()
+    fake_pw_cm.start.return_value = fake_pw
+    monkeypatch.setattr(wd_mod, "sync_playwright", lambda: fake_pw_cm)
+    monkeypatch.setattr(wd_mod, "find_system_chrome_exe", lambda: None)
+
+    cfg = RunConfig(use_installed_chrome=False, headless_web=False)
+    drv = wd_mod.VTVLWebDriver(cfg, logging.getLogger("test_wd_fallback"))
+    drv.start()
+
+    assert len(launch_calls) == 2
+    assert "channel" not in launch_calls[0]
+    assert launch_calls[1].get("channel") == "chrome"
+    assert drv._page is fake_page
+
+
+

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, sync_playwright
 
+from .admin_web_driver import find_system_chrome_exe
 from .constants import PACKAGING_GROUP_LABELS, PackagingGroup, WorkflowStep
 from .logger_setup import get_secret_masker
 from .models import (
@@ -50,23 +51,52 @@ class VTVLWebDriver:
             return
         self.logger.info("Khởi động trình duyệt Web (Playwright)...")
         self._pw = sync_playwright().start()
-        launch_kwargs: Dict[str, Any] = {
+        base_kwargs: Dict[str, Any] = {
             "headless": self.config.headless_web,
             "args": ["--start-maximized"],
         }
-        if self.config.use_installed_chrome:
-            launched = False
-            for ch_name, label in (("chrome", "Google Chrome"), ("msedge", "Microsoft Edge")):
-                try:
-                    self._browser = self._pw.chromium.launch(channel=ch_name, **launch_kwargs)
-                    launched = True
-                    break
-                except Exception as exc:
-                    self.logger.warning(f"Không mở được {label} hệ thống ({exc}), thử trình duyệt kế tiếp...")
-            if not launched:
-                self._browser = self._pw.chromium.launch(**launch_kwargs)
-        else:
-            self._browser = self._pw.chromium.launch(**launch_kwargs)
+        chrome_exe = find_system_chrome_exe()
+        system_attempts: List[Tuple[str, Dict[str, Any]]] = [
+            ("Google Chrome", {**base_kwargs, "channel": "chrome"}),
+        ]
+        if chrome_exe is not None:
+            system_attempts.append(
+                ("Google Chrome (exe)", {**base_kwargs, "executable_path": str(chrome_exe)})
+            )
+        system_attempts.append(("Microsoft Edge", {**base_kwargs, "channel": "msedge"}))
+        bundled_attempt: List[Tuple[str, Dict[str, Any]]] = [("Chromium Playwright", dict(base_kwargs))]
+
+        # Always fall back seamlessly between system Chrome/Edge and Playwright Chromium so machines
+        # without ms-playwright binaries (or with older config.json use_installed_chrome=false) never fail!
+        attempts = (
+            system_attempts + bundled_attempt
+            if self.config.use_installed_chrome
+            else bundled_attempt + system_attempts
+        )
+
+        last_exc: Optional[Exception] = None
+        for label, kwargs in attempts:
+            try:
+                self._browser = self._pw.chromium.launch(**kwargs)
+                self.logger.info(f"Đã mở trình duyệt Web bằng {label}.")
+                break
+            except Exception as exc:
+                last_exc = exc
+                self.logger.warning(f"Không mở được {label} ({exc}), thử trình duyệt kế tiếp...")
+
+        if self._browser is None:
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            self._pw = None
+            raise AutomationError(
+                "Không thể mở trình duyệt Web cho tài khoản Bí thư "
+                "(đã tự thử Google Chrome, Microsoft Edge và Chromium Playwright). "
+                "Vui lòng cài đặt Google Chrome hoặc Microsoft Edge trên máy rồi thử lại. "
+                f"Chi tiết: {last_exc}",
+                step=WorkflowStep.STEP_2_WEB_RETURN,
+            ) from last_exc
 
         self._context = self._browser.new_context(no_viewport=True)
         self._page = self._context.new_page()

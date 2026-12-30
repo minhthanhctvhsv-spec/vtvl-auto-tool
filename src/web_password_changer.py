@@ -55,18 +55,34 @@ class WebSecretaryPasswordChanger:
         from playwright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
+        chrome_exe = find_system_chrome_exe()
+        attempts = [
+            ("Google Chrome", {"headless": self._headless, "channel": "chrome"}),
+        ]
+        if chrome_exe is not None:
+            attempts.append(("Google Chrome (exe)", {"headless": self._headless, "executable_path": str(chrome_exe)}))
+        attempts.extend([
+            ("Microsoft Edge", {"headless": self._headless, "channel": "msedge"}),
+            ("Chromium Playwright", {"headless": self._headless}),
+        ])
+        last_exc: Optional[Exception] = None
+        for label, kwargs in attempts:
+            try:
+                self._browser = self._pw.chromium.launch(**kwargs)
+                self._logger.info("[Đổi MK Bí thư] Đã mở trình duyệt ẩn danh cô lập (%s, headless=%s).", label, self._headless)
+                return
+            except Exception as exc:
+                last_exc = exc
+                self._logger.warning("[Đổi MK Bí thư] Không mở được %s (%s), thử trình duyệt kế tiếp...", label, exc)
         try:
-            self._browser = self._pw.chromium.launch(headless=self._headless, channel="chrome")
-        except Exception as first_exc:
-            chrome = find_system_chrome_exe()
-            if chrome is not None:
-                self._logger.warning("[Đổi MK Bí thư] channel='chrome' lỗi (%s), thử %s", first_exc, chrome)
-                self._browser = self._pw.chromium.launch(headless=self._headless, executable_path=str(chrome))
-            else:
-                self._pw.stop()
-                self._pw = None
-                raise
-        self._logger.info("[Đổi MK Bí thư] Đã mở trình duyệt ẩn danh cô lập (headless=%s).", self._headless)
+            self._pw.stop()
+        except Exception:
+            pass
+        self._pw = None
+        raise RuntimeError(
+            "Không thể khởi động trình duyệt Web (đã thử Google Chrome, Microsoft Edge và Chromium Playwright). "
+            f"Vui lòng cài Google Chrome hoặc Microsoft Edge. Chi tiết: {last_exc}"
+        ) from last_exc
 
     def close(self) -> None:
         if self._browser is not None:
