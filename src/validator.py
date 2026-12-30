@@ -59,9 +59,85 @@ _UNIT_ABBREV_RULES = (
 )
 
 _TRAILING_LOCALITY_REGEX = re.compile(
-    r"(?:\s*[-–—]\s*.+$|\s*\([^)]*\)\s*$|\s+\b(?:xã|phường|thị\s+trấn)\b\s+.+$)",
+    r"(?:\s*[-–—]\s*.+$|\s*\([^)]*\)\s*$|\s+\b(?:xã(?!\s+hội\b)|phường|thị\s+trấn)\b\s+.+$)",
     re.IGNORECASE,
 )
+
+_UNICODE_EXPLICIT_LOCALITY_REGEX = re.compile(
+    r"\b(?:xã(?!\s+hội\b|\s+viên\b)|phường|thị\s+trấn)\s+([^()\-–—,/]+)",
+    re.IGNORECASE,
+)
+_ASCII_EXPLICIT_LOCALITY_REGEX = re.compile(
+    r"\b(?:xa(?!\s+hoi\b|\s+vien\b)|phuong|thi\s+tran)\s+([a-z][a-z0-9\s]*)",
+    re.IGNORECASE,
+)
+_LOCALITY_ADMIN_TAIL_REGEX = re.compile(
+    r"\s+\b(?:tp|thanh\s+pho|tinh|huyen|quan|thi\s+xa|ha\s+noi)\b.*$",
+    re.IGNORECASE,
+)
+_GENERIC_LOCALITY_PLACEHOLDERS = frozenset({
+    "", "xa", "phuong", "thi tran", "cap xa", "cac xa", "cac phuong",
+    "cac xa phuong", "tp ha noi", "ha noi",
+})
+
+
+def extract_explicit_locality(value: str) -> str:
+    """Extract normalized ASCII commune/ward proper name (e.g. 'gia lam', 'thuong cat') when explicitly
+    stated after 'xã'/'phường'/'thị trấn'. Returns '' if no specific locality is named.
+
+    Uses strict Unicode keywords whenever the input contains Vietnamese diacritics so words like
+    'Đan Phượng' or 'Phương' are never mistaken for 'phường', and ignores phrases like 'Xã hội'.
+    """
+    raw = normalize_vn_tone_and_abbrevs(value)
+    if not raw:
+        return ""
+    cleaned = UNIT_CODE_REGEX.sub(" ", raw)
+    cleaned = re.sub(r"\bv\d+\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    has_diacritics = cleaned != strip_vietnamese_accents(cleaned)
+    pattern = _UNICODE_EXPLICIT_LOCALITY_REGEX if has_diacritics else _ASCII_EXPLICIT_LOCALITY_REGEX
+    matches = list(pattern.finditer(cleaned))
+    for m in reversed(matches):
+        loc = strip_vietnamese_accents(m.group(1))
+        loc = re.sub(r"[^a-z0-9]+", " ", loc).strip()
+        loc = _LOCALITY_ADMIN_TAIL_REGEX.sub("", loc).strip()
+        if loc and loc not in _GENERIC_LOCALITY_PLACEHOLDERS:
+            return loc
+    return ""
+
+# Internal departments/boards or generic city-wide template names that legitimately appear
+# in '1. A1_NhiemVu' column C inside a single commune/ward unit's workbook (especially HĐND/UBND/Đảng ủy).
+# Strictly matches ONLY generic labels (without a specific commune/ward name), so two different
+# communes/units accidentally mixed in one Excel will ALWAYS still be caught and blocked!
+_INTERNAL_SUBUNIT_OR_GENERIC_REGEX = re.compile(
+    r"^(?:"
+    r"(?:thường\s+trực\s+)?(?:hội\s+đồng\s+nhân\s+dân|ủy\s+ban\s+nhân\s+dân|đảng\s+ủy|mặt\s+trận\s+tổ\s+quốc(?:\s+việt\s+nam)?)"
+    r"(?:\s+cấp)?\s*(?:xã|phường|thị\s+trấn)(?:\s*\([^)]*\))?"
+    r"|(?:ban\s+(?:kinh\s+tế\s*-\s*ngân\s+sách|văn\s+hóa\s*-\s*xã\s+hội|pháp\s+chế|đô\s+thị|xây\s+dựng\s+đảng|tổ\s+chức|tuyên\s+giáo|dân\s+vận|thường\s+trực|giám\s+đốc|giám\s+hiệu)"
+    r"|ủy\s+ban\s+kiểm\s+tra"
+    r"|thường\s+trực\s+hội\s+đồng\s+nhân\s+dân"
+    r"|văn\s+phòng\s+(?:hội\s+đồng\s+nhân\s+dân|ủy\s+ban\s+nhân\s+dân|đảng\s+ủy)(?:\s*-\s*(?:ủy\s+ban\s+nhân\s+dân|hội\s+đồng\s+nhân\s+dân))?)"
+    r"(?:\s+(?:hội\s+đồng\s+nhân\s+dân|ủy\s+ban\s+nhân\s+dân|đảng\s+ủy))?"
+    r"(?:\s+cấp)?(?:\s+(?:xã|phường|thị\s+trấn))?(?:\s*\([^)]*\))?"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def is_generic_or_internal_subunit_name(value: str) -> bool:
+    """Return True iff `value` is a generic template name ('HĐND cấp xã (các xã, phường TP Hà Nội)')
+    or an internal department/board without a specific locality ('Ban Kinh tế - Ngân sách', 'Văn phòng HĐND-UBND xã').
+    """
+    norm = normalize_vn_tone_and_abbrevs(value)
+    # Also expand compact hyphenated forms like 'hđnd-ubnd' -> 'hội đồng nhân dân - ủy ban nhân dân'
+    norm = re.sub(r"\s*-\s*", " - ", norm)
+    norm = re.sub(r"\bh[đd]nd\b", "hội đồng nhân dân", norm)
+    norm = re.sub(r"\bubnd\b", "ủy ban nhân dân", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
+        return True
+    return _INTERNAL_SUBUNIT_OR_GENERIC_REGEX.match(norm) is not None
 
 
 def strip_vietnamese_accents(value: str) -> str:
@@ -157,6 +233,14 @@ def unit_names_match(name_a: str, name_b: str) -> bool:
     b_full = _canonical_ascii_tokens(name_b)
     if not a_full or not b_full:
         return False
+
+    # Safety guard: if BOTH strings explicitly state a commune/ward name and they DIFFER
+    # (e.g., 'Hội đồng nhân dân xã Gia Lâm' vs 'Hội đồng nhân dân xã Bình Minh'), NEVER match!
+    a_loc = extract_explicit_locality(name_a)
+    b_loc = extract_explicit_locality(name_b)
+    if a_loc and b_loc and a_loc != b_loc:
+        return False
+
     if a_full == b_full or a_full in b_full or b_full in a_full:
         return True
 
@@ -318,8 +402,8 @@ def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
         if a1_rows == 0:
             raise ValueError(f"Sheet '1. A1_NhiemVu' trong '{xlsx_path.name}' không có dòng dữ liệu nào (từ hàng 3).")
 
+        fallback_name = extract_unit_name_from_filename(xlsx_path)
         if not unit_names_found:
-            fallback_name = extract_unit_name_from_filename(xlsx_path)
             if not fallback_name:
                 raise ValueError(
                     f"Không tìm thấy tên đơn vị ở cột C (từ C3) trong sheet '1. A1_NhiemVu' "
@@ -327,17 +411,33 @@ def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
                 )
             primary_unit_name = fallback_name
         else:
-            # Ensure all column-C values belong to the SAME unit (allowing tone/abbrev/sub-unit suffixes
-            # like 'Trạm Y tế phường Tây Mỗ' vs 'Trạm Y tế phường Tây Mỗ - Ban Giám đốc').
+            # Separate concrete agency names from internal sub-boards / generic city-wide template names
+            # (e.g., 'Ban Kinh tế - Ngân sách', 'Ban Văn hóa - Xã hội', 'HĐND cấp xã (các xã, phường TP Hà Nội)').
             unique_raw = list(dict.fromkeys(unit_names_found))
-            anchor = min(unique_raw, key=lambda s: len(_canonical_ascii_tokens(s)))
-            mismatched = [n for n in unique_raw if not unit_names_match(anchor, n)]
-            if mismatched:
-                raise ValueError(
-                    f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(unique_raw[:3])}"
-                )
-            # Pick the shortest clean variant as primary display/matching name
-            primary_unit_name = anchor
+            concrete_names = [n for n in unique_raw if not is_generic_or_internal_subunit_name(n)]
+
+            if not concrete_names:
+                # All column-C cells used generic template / internal sub-unit labels -> prefer exact
+                # locality unit name extracted from the filename (e.g. 'Hoi dong nhan dan xa Gia Lam')!
+                primary_unit_name = fallback_name or unique_raw[0]
+            else:
+                # Ensure all concrete agency names belong to the SAME unit (never silently mix 2 units!)
+                anchor = min(concrete_names, key=lambda s: len(_canonical_ascii_tokens(s)))
+                mismatched = [n for n in concrete_names if not unit_names_match(anchor, n)]
+                if mismatched:
+                    raise ValueError(
+                        f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(concrete_names[:3])}"
+                    )
+                # Prefer a concrete name that matches the filename if multiple variants exist
+                if fallback_name:
+                    fn_matching = [n for n in concrete_names if unit_names_match(n, fallback_name)]
+                    primary_unit_name = (
+                        min(fn_matching, key=lambda s: len(_canonical_ascii_tokens(s)))
+                        if fn_matching
+                        else anchor
+                    )
+                else:
+                    primary_unit_name = anchor
 
         primary_period = periods_found[0] if periods_found else ""
         if not primary_period:

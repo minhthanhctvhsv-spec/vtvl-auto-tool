@@ -217,6 +217,12 @@ def test_unit_names_match_tone_abbrevs_locality_and_ascii_fallback():
     assert not unit_names_match("Trường Tiểu học Đan Phượng", "Trường Tiểu học Phú Cát CP-T01X09952.00.U001")
     assert not unit_names_match("Trạm Y tế phường Tây Mỗ", "Trường Mầm non Sao Khuê CP-T01X10183.00.U003")
     assert not unit_names_match("Trường Mầm non Sao Khuê", "Trường Mầm non Phú Xuyên")
+    # Same agency type in two DIFFERENT communes/wards MUST NOT match!
+    assert not unit_names_match("Hội đồng nhân dân xã Gia Lâm", "Hội đồng nhân dân xã Bình Minh")
+    assert not unit_names_match("Hoi dong nhan dan xa Gia Lam", "Hội đồng nhân dân xã Bình Minh QH-T01X00566.00")
+    assert not unit_names_match("Trạm Y tế phường Tây Mỗ", "Trạm Y tế phường Phú Lương")
+    # ASCII filename locality vs Unicode Web locality (same commune) MUST match!
+    assert unit_names_match("Hoi dong nhan dan xa Gia Lam", "Hội đồng nhân dân xã Gia Lâm QH-T01X00565.00 V120")
 
 
 def test_excel_col_c_same_unit_variants_and_empty_col_c_fallback(tmp_path: Path):
@@ -278,3 +284,59 @@ def test_desktop_only_mode_requires_2_lines_without_secretary(tmp_path: Path):
     assert u.secretary_creds is None
     assert u.unit_creds.username == "donvi_user"
     assert u.unit_code == "CP-T01X09952.00.U003"
+
+
+def test_hdnd_subboards_and_generic_template_col_c(tmp_path: Path):
+    # Case 1: HĐND main agency + internal sub-boards without ward suffix -> accepted, keeps main Vietnamese name
+    f_sub = create_unit_folder(
+        tmp_path,
+        "DON_VI_HDND_SUB",
+        unit_code="QH-T01X00598.00",
+        excel_name="3_TAI-LEN_Ha_Noi_QH-T01X00598.00_Hoi_dong_nhan_dan_phuong_Thuong_Cat.xlsx",
+        unit_name="Hội đồng nhân dân phường Thượng Cát",
+    )
+    x_sub = f_sub / "3_TAI-LEN_Ha_Noi_QH-T01X00598.00_Hoi_dong_nhan_dan_phuong_Thuong_Cat.xlsx"
+    wb = openpyxl.load_workbook(x_sub)
+    wb["1. A1_NhiemVu"].append(["NV02", "NV 2", "Ban Kinh tế - Ngân sách", "QĐ 2", "01/10/2025–30/09/2026"])
+    wb["1. A1_NhiemVu"].append(["NV03", "NV 3", "Ban Văn hóa - Xã hội", "QĐ 3", "01/10/2025–30/09/2026"])
+    wb["1. A1_NhiemVu"].append(["NV04", "NV 4", "Ban Văn hóa - Xã hội HĐND phường Thượng Cát", "QĐ 4", "01/10/2025–30/09/2026"])
+    wb["1. A1_NhiemVu"].append(["NV05", "NV 5", "Thường trực HĐND phường Thượng Cát", "QĐ 5", "01/10/2025–30/09/2026"])
+    wb.save(x_sub)
+    wb.close()
+    u_sub = validate_unit_folder(f_sub)
+    assert u_sub.excel_meta.unit_name == "Hội đồng nhân dân phường Thượng Cát"
+
+    # Case 2: Generic city-wide template names only -> falls back to exact locality name from filename!
+    f_gen = create_unit_folder(
+        tmp_path,
+        "DON_VI_HDND_GEN",
+        unit_code="QH-T01X00565.00",
+        excel_name="3_TAI-LEN_Ha_Noi_QH-T01X00565.00_Hoi_dong_nhan_dan_xa_Gia_Lam.xlsx",
+        unit_name="HĐND cấp xã (các xã, phường TP Hà Nội)",
+    )
+    x_gen = f_gen / "3_TAI-LEN_Ha_Noi_QH-T01X00565.00_Hoi_dong_nhan_dan_xa_Gia_Lam.xlsx"
+    wb2 = openpyxl.load_workbook(x_gen)
+    wb2["1. A1_NhiemVu"].append(["NV02", "NV 2", "Thường trực HĐND cấp xã", "QĐ 2", "01/10/2025–30/09/2026"])
+    wb2["1. A1_NhiemVu"].append(["NV03", "NV 3", "Ban Kinh tế - Ngân sách HĐND cấp xã", "QĐ 3", "01/10/2025–30/09/2026"])
+    wb2["1. A1_NhiemVu"].append(["NV04", "NV 4", "Văn phòng HĐND-UBND xã", "QĐ 4", "01/10/2025–30/09/2026"])
+    wb2.save(x_gen)
+    wb2.close()
+    u_gen = validate_unit_folder(f_gen)
+    assert u_gen.excel_meta.unit_name == "Hoi dong nhan dan xa Gia Lam"
+
+    # Case 3: Negative safety — genuinely mixing two different communes MUST still be rejected!
+    f_mix = create_unit_folder(
+        tmp_path,
+        "DON_VI_HDND_MIX",
+        unit_code="QH-T01X00566.00",
+        excel_name="3_TAI-LEN_Ha_Noi_QH-T01X00566.00_Hoi_dong_nhan_dan_xa_Gia_Lam.xlsx",
+        unit_name="Hội đồng nhân dân xã Gia Lâm",
+    )
+    x_mix = f_mix / "3_TAI-LEN_Ha_Noi_QH-T01X00566.00_Hoi_dong_nhan_dan_xa_Gia_Lam.xlsx"
+    wb3 = openpyxl.load_workbook(x_mix)
+    wb3["1. A1_NhiemVu"].append(["NV02", "NV 2", "Hội đồng nhân dân xã Bình Minh", "QĐ 2", "01/10/2025–30/09/2026"])
+    wb3.save(x_mix)
+    wb3.close()
+    with pytest.raises(ValueError, match="nhiều tên đơn vị khác nhau"):
+        validate_unit_folder(f_mix)
+
