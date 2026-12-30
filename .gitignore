@@ -1,0 +1,30 @@
+# Python & Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# PyInstaller build artifacts (distributed via GitHub Releases)
+build/
+dist/
+release/
+
+# Local user data, reports, logs, screenshots, and machine-specific config (NEVER commit!)
+DU_LIEU/
+BAO_CAO/
+config.json
+selectors_override.json
+*.log
+*.png
+*.xlsx
+~$*.xlsx
+*tkmk*.txt
+*thong_tin*.txt
+!DU_LIEU_MAU/**
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

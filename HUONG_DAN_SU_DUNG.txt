@@ -1,0 +1,81 @@
+=======================================================================
+  VTVL AUTO TOOL v1.1.0 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+=======================================================================
+
+1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON)
+   - Windows 10 / Windows 11 (64-bit).
+   - Đã cài phần mềm Desktop "Kê khai VTVL" (vtvl-desktop.exe).
+   - Có trình duyệt Google Chrome hoặc Microsoft Edge (có sẵn trên Windows).
+   - Có kết nối Internet tới https://kekhaivtvl.dcs.vn/.
+
+2. CHUẨN BỊ THƯ MỤC DỮ LIỆU (DU_LIEU/)
+   Giải nén toàn bộ gói này vào một thư mục trên máy (ví dụ: D:\VTVL_Auto_Tool\).
+   Trong thư mục DU_LIEU\, mỗi đơn vị tạo 1 thư mục con (ví dụ DON_VI_001, DON_VI_002...):
+
+   DU_LIEU/
+   ├── DON_VI_001/
+   │   ├── thong_tin.txt                  <-- ĐÚNG 1 file .txt gồm ĐÚNG 3 dòng
+   │   └── Ha_Noi_CP-T01X....xlsx         <-- ĐÚNG 1 file .xlsx (không mở sẵn Excel)
+   └── DON_VI_002/
+       ├── thong_tin.txt
+       └── ...
+
+   NỘI DUNG FILE .txt (ĐÚNG 3 DÒNG, KHÔNG THỪA KHÔNG THIẾU):
+     Dòng 1: TK_bi_thu | MK_bi_thu
+     Dòng 2: TK_nhap_lieu_don_vi | MK_nhap_lieu_don_vi
+     Dòng 3: ma_don_vi
+
+   Ví dụ:
+     pheduyet_xa_mau | MatKhauBiThu123
+     kekhai_xa_mau_donvi | MatKhauDonVi123
+     CP-T01X00000.00.U001
+
+   Lưu ý quan trọng:
+   - File Excel phải đủ 10 sheet chính của Bộ biểu VTVL (1. A1_NhiemVu ... 10. D2_PhuongAn).
+   - Mã đơn vị ở Dòng 3 phải khớp với mã trong tên file Excel.
+   - Đóng tất cả file Excel trước khi chạy (không để tệp khóa tạm ~$*.xlsx).
+   - Có thể copy thêm thư mục đơn vị mới vào DU_LIEU\ ngay trong lúc tool đang chạy,
+     tool sẽ tự chờ file copy xong ổn định rồi đưa vào cuối hàng đợi.
+
+3. CÁCH CHẠY TOOL
+   - Bấm đúp vào file: VTVL_Auto_Tool.exe (hoặc Chay_Tool.bat).
+   - Kiểm tra đường dẫn DU_LIEU, BAO_CAO, vtvl-desktop.exe (tool tự điền sẵn).
+   - Kiểm tra Kỳ kê khai (theo đợt) và Lý do trả lại / Giải trình.
+   - Bấm "1. Xem trước & Kiểm tra hàng đợi" để rà soát toàn bộ đầu vào.
+   - (Lần đầu chạy) Bấm "Kiểm tra kết nối Web & App" để kiểm tra trình duyệt và app VTVL.
+   - Bấm "2. Bắt đầu / Tiếp tục chạy" để chạy lần lượt toàn bộ hàng đợi.
+   - Có thể chọn riêng 1 hoặc nhiều dòng trên bảng (giữ Ctrl/Shift) rồi bấm:
+     + "Chạy đơn vị đang chọn": chọn chạy tiếp tự động, chạy lại từ Bước 1, hoặc chọn
+       chạy tiếp từ đúng bước mong muốn (Bước 2/3/5/6/7/8/9/10) nếu đã thao tác tay dở dang.
+     + "Xóa khỏi hàng đợi": bỏ các đơn vị đã chọn khỏi danh sách chạy (không xóa file gốc trong DU_LIEU).
+
+4. QUY TRÌNH TỰ ĐỘNG 10 BƯỚC (CHẠY TUẦN TỰ TỪNG ĐƠN VỊ)
+   Bước 1: Kiểm tra file, đối chiếu mã đơn vị / tên đơn vị / kỳ kê khai.
+   Bước 2: Đăng nhập Web Bí thư -> trả lại hồ sơ cho đơn vị (hoặc xác nhận đã trả trước đó).
+   Bước 3: Đăng nhập Desktop App đúng đơn vị -> tự động Cập nhật từ máy chủ ngay sau đăng nhập.
+   Bước 4: Xác nhận đồng bộ dữ liệu từ máy chủ hoàn tất.
+   Bước 5: Xóa dữ liệu cũ đúng thứ tự ngược 11 biểu (bỏ qua B2 tổng hợp) + hậu kiểm 10/10 biểu = 0 dòng.
+   Bước 6: Nạp file Excel -> kiểm tra (bắt buộc 0 dòng lỗi) -> Kết chuyển vào hồ sơ.
+   Bước 7: Mở D2 kiểm tra toàn bộ dữ liệu -> vào Kiểm tra và gửi xác nhận đủ điều kiện.
+   Bước 8: Giao nộp hồ sơ kê khai -> ghi nhận số biên nhận / mã tra cứu mới.
+   Bước 9: Quay lại Web Bí thư -> chờ máy chủ tiếp nhận -> Phê duyệt hồ sơ.
+   Bước 10: Đếm tỷ lệ phê duyệt độc lập từng nhóm (HĐND+UBND xã hoặc Đảng ủy+MTTQ xã);
+            chỉ khi đủ 100% đơn vị đã tạo hồ sơ trong nhóm đó mới đóng gói & gửi lên cấp trên.
+
+5. XỬ LÝ KHI GẶP LỖI / DỪNG KHẨN CẤP
+   - Bấm nút "DỪNG KHẨN CẤP" (hoặc tổ hợp Ctrl+Shift+Q) bất cứ lúc nào để dừng an toàn.
+   - Mặc định khi 1 đơn vị gặp lỗi, tool tự động CHẠY LẠI đơn vị đó tối đa 3 lần
+     (theo ô "Thử lại"). Nếu cả 3 lần vẫn lỗi, tool chụp ảnh màn hình, lưu chi tiết
+     vào BAO_CAO\loi\ và BAO_CAO\ket_qua.xlsx rồi TỰ ĐỘNG CHUYỂN SANG ĐƠN VỊ TIẾP THEO.
+     (Nếu muốn dừng toàn bộ ngay khi gặp lỗi đầu tiên, bỏ tích ô
+     "Đơn vị lỗi -> ghi log, chuyển đơn vị khác".)
+   - Sau khi sửa lỗi cho các đơn vị bị đánh dấu LỖI, bấm lại "2. Bắt đầu / Tiếp tục chạy":
+     tool tự bỏ qua các đơn vị đã hoàn thành và chạy lại đúng bước bị lỗi của đơn vị lỗi.
+   - Kết quả tổng hợp xuất tự động tại: BAO_CAO\ket_qua.xlsx.
+
+6. TỰ CẬP NHẬT PHẦN MỀM KHI CÓ BẢN VÁ MỚI
+   - Khi có bản cập nhật mới trên GitHub, chỉ cần bấm nút "Cập nhật phần mềm" ngay trên
+     giao diện tool -> xác nhận tải về.
+   - Tool tự động tải bản mới, giữ nguyên 100% thư mục DU_LIEU\, BAO_CAO\ và config.json
+     của bạn, rồi tự mở lại phiên bản mới nhất.
+=======================================================================

@@ -1,0 +1,20 @@
+{
+  "data_root_dir": "",
+  "report_root_dir": "",
+  "web_url": "https://kekhaivtvl.dcs.vn/",
+  "desktop_exe_path": "",
+  "period_label": "Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026",
+  "return_reason": "Đề nghị đơn vị rà soát, chỉnh sửa và kê khai lại hồ sơ.",
+  "explanation_text": "Đề nghị đơn vị rà soát, chỉnh sửa và kê khai lại hồ sơ.",
+  "cdp_port": 9222,
+  "action_timeout_sec": 60,
+  "sync_timeout_sec": 240,
+  "import_timeout_sec": 240,
+  "max_retries": 3,
+  "retry_delay_sec": 6,
+  "watch_interval_sec": 5,
+  "folder_stability_sec": 8,
+  "headless_web": false,
+  "use_installed_chrome": true,
+  "continue_on_unit_error": true
+}

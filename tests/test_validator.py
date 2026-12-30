@@ -1,0 +1,264 @@
+"""Unit tests for strict pre-flight and Step 1 input/Excel validator."""
+from pathlib import Path
+import openpyxl
+import pytest
+
+from src.constants import REQUIRED_EXCEL_SHEETS
+from src.validator import (
+    parse_credentials_file,
+    parse_merged_info_file,
+    parse_unit_code_file,
+    periods_match,
+    validate_all_folders,
+    validate_unit_folder,
+)
+
+
+def create_valid_workbook(
+    path: Path,
+    unit_name: str = "Trung tâm Dịch vụ Tổng hợp",
+    period: str = "01/10/2025–30/09/2026",
+    include_optional: bool = True,
+    missing_sheet: str | None = None,
+) -> None:
+    wb = openpyxl.Workbook()
+    # remove default sheet
+    wb.remove(wb.active)
+
+    if include_optional:
+        ws_hd = wb.create_sheet("HUONG_DAN")
+        ws_hd["A1"] = "Bộ biểu VTVL v2"
+        ws_dm = wb.create_sheet("DM")
+        ws_dm.sheet_state = "hidden"
+        ws_dm["A1"] = "Có định mức"
+
+    for sname in REQUIRED_EXCEL_SHEETS:
+        if sname == missing_sheet:
+            continue
+        ws = wb.create_sheet(sname)
+        ws["A1"] = sname
+        ws["A2"] = "Header A"
+        if sname == "1. A1_NhiemVu":
+            ws["A3"] = "ND.DVTH.KN.a"
+            ws["B3"] = "Nhiệm vụ 1"
+            ws["C3"] = unit_name
+            ws["D3"] = "TT 60/2025"
+            ws["E3"] = period
+            ws["F3"] = "Tiếp tục thực hiện"
+            ws["G3"] = "Nguồn 1"
+        elif sname == "10. D2_PhuongAn":
+            ws["A3"] = "TAM-DVTH-01"
+            ws["B3"] = 2027
+            ws["C3"] = 3
+        else:
+            ws["A3"] = "ROW1"
+
+    wb.save(path)
+
+
+def create_unit_folder(
+    root: Path,
+    folder_name: str,
+    unit_code: str = "CP-T01X09952.00.U003",
+    bi_thu: str = "bt_quangminh | MatKhauBT123",
+    nhap_lieu: str = "dv_ttdvth | MatKhauDV123",
+    excel_name: str = "HoSo_CP-T01X09952.00.U003.xlsx",
+    unit_name: str = "Trung tâm Dịch vụ Tổng hợp",
+    period: str = "01/10/2025–30/09/2026",
+    include_optional: bool = True,
+    missing_sheet: str | None = None,
+    txt_name: str | None = "thong_tin.txt",
+) -> Path:
+    d = root / folder_name
+    d.mkdir(parents=True, exist_ok=True)
+    if txt_name is not None:
+        lines = [ln for ln in (bi_thu, nhap_lieu, unit_code) if ln is not None]
+        (d / txt_name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if excel_name is not None:
+        create_valid_workbook(
+            d / excel_name,
+            unit_name=unit_name,
+            period=period,
+            include_optional=include_optional,
+            missing_sheet=missing_sheet,
+        )
+    return d
+
+
+def test_valid_folder_matches_sample_format(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_001")
+    u = validate_unit_folder(folder, expected_period="Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026")
+    assert u.unit_code == "CP-T01X09952.00.U003"
+    assert u.secretary_creds.username == "bt_quangminh"
+    assert u.secretary_creds.password == "MatKhauBT123"
+    assert u.unit_creds.username == "dv_ttdvth"
+    assert u.excel_meta.unit_name == "Trung tâm Dịch vụ Tổng hợp"
+    assert periods_match(u.excel_meta.period_text, "Kỳ cập nhật kê khai 01/10/2025 - 30/09/2026")
+
+
+def test_optional_sheets_not_required(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_002", include_optional=False)
+    u = validate_unit_folder(folder)
+    assert u.unit_code == "CP-T01X09952.00.U003"
+
+
+def test_fails_if_missing_required_sheet(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_BAD_SHEET", missing_sheet="DU_BAO_5_NAM")
+    with pytest.raises(ValueError, match="DU_BAO_5_NAM"):
+        validate_unit_folder(folder)
+
+
+def test_fails_if_zero_or_multiple_xlsx(tmp_path: Path):
+    f0 = create_unit_folder(tmp_path, "DON_VI_ZERO", excel_name=None)
+    with pytest.raises(ValueError, match="Không tìm thấy file Excel"):
+        validate_unit_folder(f0)
+
+    f2 = create_unit_folder(tmp_path, "DON_VI_TWO")
+    create_valid_workbook(f2 / "extra_file.xlsx")
+    with pytest.raises(ValueError, match="2 file .xlsx"):
+        validate_unit_folder(f2)
+
+
+def test_fails_if_excel_lock_file_present(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_LOCK")
+    (folder / "~$HoSo_CP-T01X09952.00.U003.xlsx").write_bytes(b"lock")
+    with pytest.raises(ValueError, match="tệp khóa tạm Excel"):
+        validate_unit_folder(folder)
+
+
+def test_fails_if_filename_code_mismatches_ma_don_vi(tmp_path: Path):
+    folder = create_unit_folder(
+        tmp_path,
+        "DON_VI_MISMATCH",
+        unit_code="CP-T01X09952.00.U003",
+        excel_name="HoSo_CP-T01X09952.00.U999.xlsx",
+    )
+    with pytest.raises(ValueError, match="không khớp với mã đơn vị"):
+        validate_unit_folder(folder)
+
+
+def test_fails_if_zero_or_multiple_txt_or_wrong_line_count(tmp_path: Path):
+    f0 = create_unit_folder(tmp_path, "DON_VI_NO_TXT", txt_name=None)
+    with pytest.raises(ValueError, match="Không tìm thấy file .txt"):
+        validate_unit_folder(f0)
+
+    f2 = create_unit_folder(tmp_path, "DON_VI_TWO_TXT")
+    (f2 / "extra.txt").write_text("a | b\nc | d\nCODE\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="2 file .txt"):
+        validate_unit_folder(f2)
+
+    bad_lines = tmp_path / "bad_merged.txt"
+    bad_lines.write_text("bt | 123\ndv | 456\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="ĐÚNG 3 dòng"):
+        parse_merged_info_file(bad_lines)
+
+
+def test_party_unit_code_with_vietnamese_d_matches(tmp_path: Path):
+    folder = create_unit_folder(
+        tmp_path,
+        "DON_VI_DANG",
+        unit_code="Đ-T01X09952.00",
+        excel_name="Ha_Noi_Đ-T01X09952.00_Dang_uy.xlsx",
+        unit_name="Đảng ủy xã Phú Cát",
+    )
+    u = validate_unit_folder(folder)
+    assert u.unit_code == "Đ-T01X09952.00"
+
+
+def test_fails_if_credentials_malformed(tmp_path: Path):
+    f = tmp_path / "tkmk.txt"
+    f.write_text("only_username_no_pipe", encoding="utf-8")
+    with pytest.raises(ValueError, match="thiếu dấu"):
+        parse_credentials_file(f, "test")
+
+    f2 = tmp_path / "ma.txt"
+    f2.write_text("CODE1\nCODE2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duy nhất 1 dòng"):
+        parse_unit_code_file(f2)
+
+
+def test_fails_if_period_mismatch(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_PERIOD", period="01/01/2024-31/12/2024")
+    with pytest.raises(ValueError, match="không khớp với Kỳ đợt"):
+        validate_unit_folder(folder, expected_period="Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026")
+
+
+def test_validate_all_folders_detects_duplicate_unit_codes(tmp_path: Path):
+    create_unit_folder(tmp_path, "DON_VI_001", unit_code="CP-T01X09952.00.U003")
+    create_unit_folder(tmp_path, "DON_VI_002", unit_code="CP-T01X09952.00.U003")
+    valid, issues = validate_all_folders(str(tmp_path))
+    assert len(valid) == 1
+    assert len(issues) == 1
+    assert "Trùng mã đơn vị" in issues[0].message
+
+
+def test_unit_names_match_tone_abbrevs_locality_and_ascii_fallback():
+    from src.validator import unit_names_match
+
+    # Old vs new Vietnamese tone placement
+    assert unit_names_match(
+        "Trung tâm Văn hoá, Thông tin và Thể thao",
+        "Trung tâm Văn hóa, Thông tin và Thể thao CP-T01X09562.00.U004 V120",
+    )
+    # School abbreviations
+    assert unit_names_match("Trường MN Chu Văn An", "Trường Mầm non Chu Văn An CP-T01X00643.00.U011")
+    assert unit_names_match("Trường THCS Cổ Đô 2", "Trường Trung học cơ sở Cổ Đô 2 CP-T01X09634.00.U007")
+    assert unit_names_match("Trường TH Đan Phượng", "Trường Tiểu học Đan Phượng CP-T01X09784.00.U001")
+    # Sub-unit / ward suffix in Excel vs generic unit name on Web row
+    assert unit_names_match("Trạm Y tế phường Tây Mỗ - Ban Giám đốc", "Trạm Y tế CP-T01X00634.00.U008 V120")
+    assert unit_names_match(
+        "Trung tâm Văn hóa, Thông tin và Thể thao phường Kiến Hưng",
+        "Trung tâm Văn hóa, Thông tin và Thể thao CP-T01X09552.00.U004 V120",
+    )
+    # ASCII filename fallback vs Vietnamese UI
+    assert unit_names_match("Trung tam Dich vu Tong hop", "Trung tâm Dịch vụ Tổng hợp CP-T01X09784.00.U006")
+
+    # Negative safety checks: genuinely different units MUST NOT match
+    assert not unit_names_match("Trường Tiểu học Đan Phượng", "Trường Tiểu học Phú Cát CP-T01X09952.00.U001")
+    assert not unit_names_match("Trạm Y tế phường Tây Mỗ", "Trường Mầm non Sao Khuê CP-T01X10183.00.U003")
+    assert not unit_names_match("Trường Mầm non Sao Khuê", "Trường Mầm non Phú Xuyên")
+
+
+def test_excel_col_c_same_unit_variants_and_empty_col_c_fallback(tmp_path: Path):
+    # Case 1: Same unit with sub-department suffix in col C -> accepted, picks shortest clean anchor
+    f_var = create_unit_folder(
+        tmp_path,
+        "DON_VI_VAR",
+        unit_code="CP-T01X00634.00.U008",
+        excel_name="Ha_Noi_CP-T01X00634.00.U008_Tram_Y_te.xlsx",
+        unit_name="Trạm Y tế phường Tây Mỗ - Ban Giám đốc",
+    )
+    xlsx_var = f_var / "Ha_Noi_CP-T01X00634.00.U008_Tram_Y_te.xlsx"
+    wb = openpyxl.load_workbook(xlsx_var)
+    wb["1. A1_NhiemVu"].append(["NV02", "Nhiệm vụ 2", "Trạm Y tế phường Tây Mỗ", "QĐ 2", "01/10/2025–30/09/2026"])
+    wb.save(xlsx_var)
+    wb.close()
+    u_var = validate_unit_folder(f_var)
+    assert u_var.excel_meta.unit_name == "Trạm Y tế phường Tây Mỗ"
+
+    # Case 2: Two genuinely DIFFERENT units in col C -> STILL rejected!
+    f_diff = create_unit_folder(
+        tmp_path,
+        "DON_VI_DIFF",
+        unit_code="CP-T01X00634.00.U009",
+        excel_name="Ha_Noi_CP-T01X00634.00.U009_Tram_Y_te.xlsx",
+        unit_name="Trạm Y tế phường Tây Mỗ",
+    )
+    xlsx_diff = f_diff / "Ha_Noi_CP-T01X00634.00.U009_Tram_Y_te.xlsx"
+    wb2 = openpyxl.load_workbook(xlsx_diff)
+    wb2["1. A1_NhiemVu"].append(["NV02", "Nhiệm vụ 2", "Trường Mầm non Sao Khuê", "QĐ 2", "01/10/2025–30/09/2026"])
+    wb2.save(xlsx_diff)
+    wb2.close()
+    with pytest.raises(ValueError, match="nhiều tên đơn vị khác nhau"):
+        validate_unit_folder(f_diff)
+
+    # Case 3: Empty col C -> falls back to unit name extracted from filename
+    f_empty = create_unit_folder(
+        tmp_path,
+        "DON_VI_EMPTY_C",
+        unit_code="CP-T01X09784.00.U006",
+        excel_name="Ha_Noi_CP-T01X09784.00.U006_Trung_tam_Dich_vu_Tong_hop.xlsx",
+        unit_name="",
+    )
+    u_empty = validate_unit_folder(f_empty)
+    assert u_empty.excel_meta.unit_name == "Trung tam Dich vu Tong hop"

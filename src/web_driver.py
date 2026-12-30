@@ -1,0 +1,1038 @@
+"""Playwright Web Automation Driver for https://kekhaivtvl.dcs.vn/ (v1.2.163 live-verified).
+
+Covers Steps 2, 9, and 10 for the Secretary account (`Đầu mối xã duyệt`):
+- Uses Keycloak SSO login (`/auth/realms/vtvl/...` -> `input[name="username"]`, `input[name="password"]`).
+- Exact routes verified live:
+  - `/tra-lai-phe-duyet` (Gói hồ sơ bị trả lại)
+  - `/hang-cho-phe-duyet` (Hàng chờ phê duyệt — 2 independent cards: Nhóm A · HĐND + UBND xã, Nhóm B · Đảng ủy + MTTQ xã)
+  - `/ho-so-don-vi` (Hồ sơ theo đơn vị — commune/ward tree)
+"""
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, sync_playwright
+
+from .constants import PACKAGING_GROUP_LABELS, PackagingGroup, WorkflowStep
+from .models import (
+    AutomationError,
+    Credentials,
+    NetworkError,
+    RunConfig,
+    SessionExpiredError,
+    UnitInput,
+)
+from .selectors import load_selectors, selector_list
+from .validator import extract_core_unit_name, normalize_text, normalize_vn_tone_and_abbrevs, unit_names_match
+
+VERSION_REGEX = re.compile(r"\bV\d+\b", re.IGNORECASE)
+UNIT_CODE_IN_ROW_REGEX = re.compile(r"[A-ZĐ]{1,4}-[A-Z0-9]+(?:\.[A-Z0-9]+)*", re.IGNORECASE)
+
+
+class VTVLWebDriver:
+    """Controls the VTVL Web portal for the Secretary account (Steps 2, 9, 10)."""
+
+    def __init__(self, config: RunConfig, logger: logging.Logger):
+        self.config = config
+        self.logger = logger
+        self.selectors = load_selectors()
+        self._pw: Optional[Playwright] = None
+        self._browser: Optional[Browser] = None
+        self._context: Optional[BrowserContext] = None
+        self._page: Optional[Page] = None
+        self._current_user: Optional[str] = None
+
+    def start(self) -> None:
+        if self._page is not None and not self._page.is_closed():
+            return
+        self.logger.info("Khởi động trình duyệt Web (Playwright)...")
+        self._pw = sync_playwright().start()
+        launch_kwargs: Dict[str, Any] = {
+            "headless": self.config.headless_web,
+            "args": ["--start-maximized"],
+        }
+        if self.config.use_installed_chrome:
+            launched = False
+            for ch_name, label in (("chrome", "Google Chrome"), ("msedge", "Microsoft Edge")):
+                try:
+                    self._browser = self._pw.chromium.launch(channel=ch_name, **launch_kwargs)
+                    launched = True
+                    break
+                except Exception as exc:
+                    self.logger.warning(f"Không mở được {label} hệ thống ({exc}), thử trình duyệt kế tiếp...")
+            if not launched:
+                self._browser = self._pw.chromium.launch(**launch_kwargs)
+        else:
+            self._browser = self._pw.chromium.launch(**launch_kwargs)
+
+        self._context = self._browser.new_context(no_viewport=True)
+        self._page = self._context.new_page()
+        self._page.set_default_timeout(self.config.action_timeout_sec * 1000)
+
+    def close(self) -> None:
+        for obj_name in ("_page", "_context", "_browser", "_pw"):
+            obj = getattr(self, obj_name, None)
+            if obj is not None:
+                try:
+                    if obj_name == "_pw":
+                        obj.stop()
+                    else:
+                        obj.close()
+                except Exception:
+                    pass
+                setattr(self, obj_name, None)
+        self._current_user = None
+
+    @property
+    def page(self) -> Page:
+        if self._page is None or self._page.is_closed():
+            self.start()
+        assert self._page is not None
+        return self._page
+
+    def _base_url(self) -> str:
+        return self.config.web_url.rstrip("/")
+
+    def capture_screenshot(self, path: Path) -> str:
+        try:
+            if self._page is not None and not self._page.is_closed():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self._page.screenshot(path=str(path), full_page=True)
+                return str(path)
+        except Exception as exc:
+            self.logger.warning(f"Không chụp được ảnh màn hình Web: {exc}")
+        return ""
+
+    def _find_first_visible(self, candidates: List[str], timeout_ms: int = 5000) -> Optional[Locator]:
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while time.monotonic() <= deadline:
+            for sel in candidates:
+                try:
+                    loc = self.page.locator(sel).first
+                    if loc.count() > 0 and loc.is_visible():
+                        return loc
+                except Exception:
+                    continue
+            time.sleep(0.25)
+        return None
+
+    def _safe_body_text(self) -> str:
+        try:
+            return self.page.inner_text("body")
+        except Exception:
+            return ""
+
+    def _is_on_login_page(self) -> bool:
+        try:
+            url = (self.page.url or "").lower()
+            if "/auth/realms/" in url or "/login" in url:
+                pwd = self.page.locator('input[type="password"]').first
+                if pwd.count() > 0:
+                    return True
+            pwd = self.page.locator('input[type="password"]').first
+            return pwd.count() > 0 and pwd.is_visible()
+        except Exception:
+            return False
+
+    def _check_network_and_session(self) -> None:
+        try:
+            if self.page.evaluate("() => navigator.onLine") is False:
+                raise NetworkError("Trình duyệt mất kết nối mạng (offline).")
+        except NetworkError:
+            raise
+        except Exception:
+            pass
+
+        body = self._safe_body_text()
+        for err in [
+            "ERR_INTERNET_DISCONNECTED",
+            "ERR_NAME_NOT_RESOLVED",
+            "ERR_CONNECTION_REFUSED",
+            "502 Bad Gateway",
+            "504 Gateway Time-out",
+        ]:
+            if err.lower() in body.lower():
+                raise NetworkError(f"Lỗi kết nối mạng trên Web: phát hiện '{err}'.")
+
+        if self._is_on_login_page() and self._current_user:
+            raise SessionExpiredError("Phiên đăng nhập Web Bí thư đã hết hạn (chuyển về Keycloak login).")
+
+    def _wait_network_idle(self, timeout_sec: Optional[int] = None) -> None:
+        t = (timeout_sec or self.config.action_timeout_sec) * 1000
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=min(t, 12000))
+        except Exception:
+            pass
+        deadline = time.monotonic() + min(timeout_sec or 15, 20)
+        while time.monotonic() < deadline:
+            try:
+                loading = self.page.locator('[class*="spinner"]:visible, [class*="loading"]:visible, [aria-busy="true"]:visible')
+                if loading.count() == 0:
+                    break
+            except Exception:
+                break
+            time.sleep(0.25)
+
+    def ensure_logged_in(self, creds: Credentials, force_relogin: bool = False) -> None:
+        self.start()
+        if not force_relogin and self._current_user == creds.username:
+            try:
+                if self.page.url.startswith(self._base_url()) and not self._is_on_login_page():
+                    return
+            except Exception:
+                pass
+
+        if self._current_user and self._current_user != creds.username:
+            self.logout()
+
+        self.logger.info(f"[Web] Mở {self._base_url()} và đăng nhập tài khoản Bí thư '{creds.username}'...")
+        try:
+            self.page.goto(self._base_url(), wait_until="domcontentloaded", timeout=self.config.action_timeout_sec * 1000)
+        except Exception as exc:
+            raise NetworkError(f"Không truy cập được {self._base_url()}: {exc}") from exc
+
+        self._wait_network_idle(15)
+
+        if not self._is_on_login_page() and self._current_user != creds.username:
+            self.logout()
+            self.page.goto(self._base_url(), wait_until="domcontentloaded")
+            self._wait_network_idle(10)
+
+        if self._is_on_login_page():
+            user_in = self._find_first_visible(selector_list(self.selectors, "web", "login", "username"), timeout_ms=12000)
+            pwd_in = self._find_first_visible(selector_list(self.selectors, "web", "login", "password"), timeout_ms=8000)
+            submit_btn = self._find_first_visible(selector_list(self.selectors, "web", "login", "submit_btn"), timeout_ms=8000)
+
+            if not user_in or not pwd_in or not submit_btn:
+                raise AutomationError("Không tìm thấy ô đăng nhập Keycloak trên cổng Web.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+
+            for _fill_try in range(3):
+                user_in.fill("")
+                user_in.fill(creds.username)
+                pwd_in.fill("")
+                pwd_in.fill(creds.password)
+                try:
+                    if user_in.input_value() == creds.username and pwd_in.input_value() == creds.password:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.3)
+
+            try:
+                u_got = user_in.input_value()
+                p_got = pwd_in.input_value()
+                if u_got != creds.username or p_got != creds.password:
+                    raise AutomationError(
+                        f"Không điền khớp được TK/MK lên form Web Keycloak (TK len={len(u_got)}/{len(creds.username)}, MK len={len(p_got)}/{len(creds.password)}).",
+                        step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                    )
+            except AutomationError:
+                raise
+            except Exception:
+                pass
+
+            submit_btn.click()
+
+            deadline = time.monotonic() + self.config.action_timeout_sec
+            while time.monotonic() < deadline:
+                if not self._is_on_login_page():
+                    self._wait_network_idle(12)
+                    self._current_user = creds.username
+                    self.logger.info(f"[Web] Đăng nhập thành công tài khoản '{creds.username}' ({self.page.url}).")
+                    return
+                body_low = self._safe_body_text().lower()
+                for bad in ["tạm khóa", "bị khóa", "không đúng", "sai mật khẩu", "invalid username", "thất bại"]:
+                    if bad in body_low:
+                        raise AutomationError(
+                            f"Đăng nhập Web tài khoản Bí thư '{creds.username}' thất bại ('{bad}').",
+                            step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                            detail={"no_retry": bad in ("tạm khóa", "bị khóa", "không đúng", "sai mật khẩu")},
+                        )
+                time.sleep(0.4)
+
+            raise AutomationError(f"Quá thời gian chờ đăng nhập Web cho '{creds.username}'.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+
+        self._current_user = creds.username
+
+    def logout(self) -> None:
+        try:
+            logout_btn = self._find_first_visible(selector_list(self.selectors, "web", "login", "logout_btn"), timeout_ms=2000)
+            if logout_btn:
+                logout_btn.click()
+                self._wait_network_idle(10)
+            else:
+                if self._context:
+                    self._context.clear_cookies()
+                self.page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
+        except Exception:
+            pass
+        self._current_user = None
+
+    def _goto_route(self, route: str, step: str, wait_selector: Optional[str] = None) -> None:
+        self._check_network_and_session()
+        # Prefer clicking sidebar <a href="..."> to keep SPA state, fallback to direct goto
+        link = self.page.locator(f'a[href="{route}"]').first
+        if link.count() > 0 and link.is_visible():
+            link.click()
+        else:
+            self.page.goto(f"{self._base_url()}{route}", wait_until="domcontentloaded")
+
+        # Wait until SPA URL actually switches to target route
+        url_deadline = time.monotonic() + 10.0
+        while time.monotonic() < url_deadline:
+            if route in (self.page.url or ""):
+                break
+            time.sleep(0.15)
+
+        self._wait_network_idle(15)
+        if wait_selector:
+            try:
+                self.page.wait_for_selector(wait_selector, timeout=min(self.config.action_timeout_sec, 20) * 1000)
+            except Exception:
+                pass
+        time.sleep(0.5)
+        self._check_network_and_session()
+
+    def _extract_version(self, text: str) -> str:
+        m = VERSION_REGEX.search(text or "")
+        return m.group(0).upper() if m else ""
+
+    def _wait_for_approval_queue_loaded(self, timeout_sec: float = 20.0) -> None:
+        """Wait until /hang-cho-phe-duyet finishes fetching and rendering unit table rows."""
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            self._check_network_and_session()
+            try:
+                rows = self.page.locator("table tbody tr")
+                cnt = rows.count()
+                if cnt > 0:
+                    for i in range(min(cnt, 5)):
+                        txt = normalize_text(rows.nth(i).inner_text())
+                        if UNIT_CODE_IN_ROW_REGEX.search(txt) or any(
+                            k in txt.lower()
+                            for k in ("chưa tạo", "đã phê duyệt", "chờ phê duyệt", "yêu cầu bổ sung", "bị trả lại", "không có đơn vị")
+                        ):
+                            return
+            except Exception:
+                pass
+            time.sleep(0.4)
+
+    def _clear_search_inputs(self) -> None:
+        try:
+            inputs = self.page.locator('input[placeholder*="Tìm"]')
+            for i in range(inputs.count()):
+                inp = inputs.nth(i)
+                if inp.is_visible() and (inp.input_value() or "").strip():
+                    inp.fill("")
+                    time.sleep(0.3)
+        except Exception:
+            pass
+
+    def _scan_visible_tr_for_code(self, unit_code: str) -> Optional[Locator]:
+        rows = self.page.locator("table tbody tr")
+        target_up = unit_code.upper()
+        for i in range(rows.count()):
+            r = rows.nth(i)
+            try:
+                txt = normalize_text(r.inner_text())
+                if target_up in txt.upper():
+                    return r
+            except Exception:
+                continue
+        return None
+
+    def _find_unit_tr_on_approval_queue(
+        self,
+        unit_code: str,
+        unit_name: str = "",
+        timeout_sec: float = 20.0,
+    ) -> Optional[Locator]:
+        """Locate the exact <tr> in /hang-cho-phe-duyet containing unit_code.
+        Waits for async React tables to finish loading, scans all loaded rows, and if the
+        commune has >20 units (paginated), falls back to searching by unit_name in 'Tìm đơn vị'.
+        """
+        self._wait_for_approval_queue_loaded(timeout_sec=timeout_sec)
+
+        # Wait briefly in case Group A & Group B tables populate asynchronously in separate requests
+        scan_deadline = time.monotonic() + min(8.0, timeout_sec)
+        while time.monotonic() < scan_deadline:
+            found = self._scan_visible_tr_for_code(unit_code)
+            if found is not None:
+                try:
+                    found.scroll_into_view_if_needed()
+                except Exception:
+                    pass
+                return found
+            # If both Nhóm A & Nhóm B tables already rendered rows, no need to keep polling blindly
+            if self.page.locator("table").count() >= 2:
+                t0 = self.page.locator("table").nth(0).locator("tbody tr").count()
+                t1 = self.page.locator("table").nth(1).locator("tbody tr").count()
+                if t0 > 0 and t1 > 0:
+                    break
+            time.sleep(0.4)
+
+        # Fallback for communes with >20 units per group (paginated): search by unit_name variants
+        # Note: live portal 'Tìm đơn vị' filters by unit NAME, not unit code.
+        if unit_name:
+            search_terms: List[str] = []
+            for cand in (
+                unit_name,
+                extract_core_unit_name(unit_name),
+                normalize_vn_tone_and_abbrevs(unit_name),
+            ):
+                c_clean = cand.strip()
+                if c_clean and c_clean.casefold() not in {s.casefold() for s in search_terms}:
+                    search_terms.append(c_clean)
+
+            inputs = self.page.locator('input[placeholder*="Tìm"]')
+            for term in search_terms:
+                for idx in range(inputs.count()):
+                    inp = inputs.nth(idx)
+                    try:
+                        if not inp.is_visible():
+                            continue
+                        inp.fill("")
+                        inp.fill(term)
+                        time.sleep(0.8)
+                        found = self._scan_visible_tr_for_code(unit_code)
+                        if found is not None:
+                            try:
+                                found.scroll_into_view_if_needed()
+                            except Exception:
+                                pass
+                            return found
+                        inp.fill("")
+                        time.sleep(0.3)
+                    except Exception:
+                        continue
+
+        return None
+
+    def _classify_packaging_group(self, unit_code: str, unit_name: str, context_text: str = "") -> PackagingGroup:
+        combined = f"{unit_name} {context_text}".lower()
+        code_up = unit_code.upper()
+        if code_up.startswith(("Đ-", "D-", "MT-")):
+            return PackagingGroup.DANG_MTTQ
+        if code_up.startswith(("CP-", "QH-")):
+            return PackagingGroup.HDND_UBND
+        if any(k in combined for k in ["nhóm b", "đảng ủy", "đảng uỷ", "mặt trận", "mttq", "khối đảng"]):
+            return PackagingGroup.DANG_MTTQ
+        if any(k in combined for k in ["nhóm a", "ubnd", "hđnd", "ủy ban nhân dân", "hội đồng nhân dân", "trung tâm dịch vụ", "trường ", "trạm y tế"]):
+            return PackagingGroup.HDND_UBND
+        return PackagingGroup.UNKNOWN
+
+    # ------------------------------------------------------------------
+    # STEP 2: Return profile on Web (Secretary account)
+    # ------------------------------------------------------------------
+    def step2_return_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
+        """Step 2 (live-calibrated for v1.2.163):
+        1. Check `/hang-cho-phe-duyet` to inspect exact live status, code, name, and version (e.g. V148) of the unit.
+           - If ALREADY returned to unit (`Yêu cầu bổ sung` / `Đã trả về đơn vị` / `Bị trả lại`):
+             verify exact unit code, unit name, and version -> if ALL match, mark Step 2 done (Rule #6).
+             If version or any identity field is missing/ambiguous -> HALT ALL.
+           - If status is `Chờ phê duyệt` and row has button `Trả lại`:
+             click `Trả lại` on that exact row -> enter reason -> confirm -> verify status changed!
+           - If status is `Đã phê duyệt` (inside a returned parent package from Tỉnh):
+             go to `/tra-lai-phe-duyet` -> select matching group package -> click `Trả gói con xuống cấp dưới`
+             -> select exact unit -> enter reason -> confirm -> verify status changed!
+        """
+        step = WorkflowStep.STEP_2_WEB_RETURN.value
+        self.ensure_logged_in(unit.secretary_creds)
+
+        # First visit /tra-lai-phe-duyet as required so we inspect any parent returned package context
+        self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table")
+        returned_page_body = normalize_text(self._safe_body_text())
+
+        # Also inspect exact unit row on /hang-cho-phe-duyet (displays exact code, name, version, status, actions)
+        self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
+        row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+        if row is None:
+            raise AutomationError(
+                f"Không tìm thấy đơn vị có mã '{unit.unit_code}' ({unit.excel_meta.unit_name}) "
+                f"trên giao diện Hàng chờ phê duyệt của Bí thư.",
+                step=step,
+            )
+
+        row_text = normalize_text(row.inner_text())
+        if unit.unit_code.upper() not in row_text.upper():
+            raise AutomationError(f"Dòng không khớp mã đơn vị '{unit.unit_code}': {row_text[:200]}", step=step)
+        if not unit_names_match(unit.excel_meta.unit_name, row_text):
+            raise AutomationError(
+                f"Tên đơn vị trên Web không khớp Excel ('{unit.excel_meta.unit_name}'): {row_text[:200]}",
+                step=step,
+            )
+
+        ui_version = self._extract_version(row_text)
+        row_low = row_text.lower()
+
+        already_returned_markers = [
+            "yêu cầu bổ sung",
+            "đã trả về đơn vị",
+            "đã trả về cấp dưới",
+            "đã trả xuống",
+            "bị trả lại",
+            "chờ đơn vị kê khai lại",
+            "đang kê khai",
+        ]
+        # Case A: Already returned to unit beforehand (Rule #6)
+        if any(m in row_low for m in already_returned_markers):
+            if not ui_version:
+                raise AutomationError(
+                    f"Hồ sơ '{unit.unit_code}' có trạng thái đã trả về đơn vị nhưng KHÔNG đọc được phiên bản hồ sơ để đối chiếu.",
+                    step=step,
+                    detail={"row_text": row_text},
+                )
+            if expected_version and ui_version.upper() != expected_version.upper():
+                raise AutomationError(
+                    f"Phiên bản hồ sơ đã trả từ trước ({ui_version}) không khớp phiên bản ghi nhận ({expected_version}).",
+                    step=step,
+                )
+            self.logger.info(
+                f"[Bước 2] Đơn vị '{unit.unit_code}' ({unit.excel_meta.unit_name}, {ui_version}) "
+                f"đã ở trạng thái trả về đơn vị từ trước và khớp mọi thông tin -> coi Bước 2 hoàn tất."
+            )
+            return {
+                "already_returned": True,
+                "profile_version": ui_version,
+                "status_return": f"Đã trả từ trước ({ui_version})",
+            }
+
+        # Case B: Unit row is 'Chờ phê duyệt' with direct 'Trả lại' button right on the row
+        row_return_btn = row.locator('button:has-text("Trả lại")').first
+        if row_return_btn.count() > 0:
+            row_return_btn.scroll_into_view_if_needed()
+        if row_return_btn.count() > 0 and row_return_btn.is_visible():
+            self.logger.info(
+                f"[Bước 2] Đơn vị '{unit.unit_code}' ({ui_version}) đang 'Chờ phê duyệt' -> bấm 'Trả lại' trực tiếp cho đơn vị..."
+            )
+            row_return_btn.click()
+            time.sleep(0.5)
+            self._submit_return_dialog(step)
+        else:
+            # Case C: Unit is 'Đã phê duyệt' inside a returned parent package -> return via /tra-lai-phe-duyet
+            self.logger.info(
+                f"[Bước 2] Đơn vị '{unit.unit_code}' ({ui_version}) đang ở trạng thái '{row_text[:80]}' "
+                f"-> sang 'Gói hồ sơ bị trả lại' bấm 'Trả gói con xuống cấp dưới'..."
+            )
+            self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
+            group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name, returned_page_body)
+            pkg_kw = "ubnd" if group == PackagingGroup.HDND_UBND else "đảng"
+            pkg_row = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
+            if pkg_row.count() > 0 and pkg_row.is_visible():
+                vbtn = pkg_row.locator('button:has-text("Xem gói")').first
+                if vbtn.count() > 0 and vbtn.is_visible():
+                    vbtn.click()
+                    self._wait_network_idle(10)
+
+            sub_ret_btn = self._find_first_visible(
+                ['button:has-text("Trả gói con xuống cấp dưới")'] + selector_list(self.selectors, "web", "common", "return_package_btn"),
+                timeout_ms=8000,
+            )
+            if not sub_ret_btn or sub_ret_btn.is_disabled():
+                raise AutomationError(
+                    f"Không tìm thấy nút trả lại khả dụng cho đơn vị '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
+                    step=step,
+                )
+            sub_ret_btn.click()
+            time.sleep(0.6)
+
+            # Inside 'Trả gói con xuống cấp dưới' dialog: match exact unit checkbox via code or unit_names_match
+            dlg = self._find_first_visible(
+                [
+                    '[role="dialog"]:has-text("Trả gói con")',
+                    '.fixed:has-text("Trả gói con xuống cấp dưới")',
+                    '[role="dialog"]',
+                ],
+                timeout_ms=6000,
+            )
+            if dlg is not None:
+                labels = dlg.locator("label")
+                cb_count = labels.count()
+                if cb_count > 0:
+                    matches: List[Tuple[str, Locator]] = []
+                    for i in range(cb_count):
+                        lbl = labels.nth(i)
+                        try:
+                            if not lbl.is_visible() or lbl.locator('input[type="checkbox"]').count() == 0:
+                                continue
+                            lbl_txt = normalize_text(lbl.inner_text())
+                            if not lbl_txt:
+                                continue
+                            if (
+                                unit.unit_code.upper() in lbl_txt.upper()
+                                or unit_names_match(unit.excel_meta.unit_name, lbl_txt)
+                            ):
+                                matches.append((lbl_txt, lbl))
+                        except Exception:
+                            continue
+
+                    if len(matches) > 1:
+                        # Narrow by tighter full normalized name match
+                        full_norm = normalize_vn_tone_and_abbrevs(unit.excel_meta.unit_name)
+                        narrow = [
+                            m for m in matches
+                            if full_norm and full_norm in normalize_vn_tone_and_abbrevs(m[0])
+                        ]
+                        if len(narrow) == 1:
+                            matches = narrow
+
+                    if len(matches) == 0:
+                        raise AutomationError(
+                            f"Không tìm thấy đơn vị '{unit.unit_code} - {unit.excel_meta.unit_name}' "
+                            f"trong danh sách gói con của hộp thoại 'Trả gói con xuống cấp dưới'.",
+                            step=step,
+                        )
+                    if len(matches) > 1:
+                        ambig = "; ".join(m[0][:80] for m in matches[:4])
+                        raise AutomationError(
+                            f"Có {len(matches)} gói con trùng khớp tên '{unit.excel_meta.unit_name}' trong hộp thoại trả gói con: {ambig}. Dừng để tránh trả nhầm!",
+                            step=step,
+                        )
+
+                    matched_txt, matched_lbl = matches[0]
+                    cb = matched_lbl.locator('input[type="checkbox"]').first
+                    try:
+                        matched_lbl.scroll_into_view_if_needed()
+                    except Exception:
+                        pass
+                    if not cb.is_checked():
+                        cb.check()
+                        time.sleep(0.3)
+                    if not cb.is_checked():
+                        matched_lbl.click()
+                        time.sleep(0.3)
+                    if not cb.is_checked():
+                        raise AutomationError(
+                            f"Không thể tích chọn checkbox gói con '{matched_txt[:100]}'.",
+                            step=step,
+                        )
+                    self.logger.info(f"[Bước 2] Đã chọn đúng gói con để trả xuống: '{matched_txt[:110]}'")
+
+            self._submit_return_dialog(step)
+
+        # Verify status actually changed on /hang-cho-phe-duyet
+        deadline = time.monotonic() + self.config.action_timeout_sec
+        confirmed = False
+        while time.monotonic() < deadline:
+            self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
+            refreshed = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+            if refreshed is not None:
+                r_low = normalize_text(refreshed.inner_text()).lower()
+                if any(m in r_low for m in already_returned_markers) or "chờ phê duyệt" not in r_low:
+                    if "đã phê duyệt" not in r_low:
+                        confirmed = True
+                        break
+            time.sleep(1.0)
+
+        if not confirmed:
+            raise AutomationError(
+                f"Đã xác nhận trả lại hồ sơ '{unit.unit_code}' nhưng trạng thái trên giao diện chưa đổi sang đã trả lại.",
+                step=step,
+            )
+
+        self.logger.info(f"[Bước 2] Đã xác nhận trả lại hồ sơ '{unit.unit_code}' ({ui_version}) thành công.")
+        return {
+            "already_returned": False,
+            "profile_version": ui_version,
+            "status_return": f"Đã trả lại thành công ({ui_version})" if ui_version else "Đã trả lại thành công",
+        }
+
+    def _find_modal_confirm_button(self, labels: List[str], timeout_ms: int = 8000) -> Optional[Locator]:
+        """Find confirmation button inside an open modal (supports both [role='dialog'] and Tailwind fixed overlays)."""
+        candidates: List[str] = []
+        for container in ('[role="dialog"]', '.fixed', '[class*="modal"]', '[class*="dialog"]'):
+            for lbl in labels:
+                candidates.append(f'{container} button:has-text("{lbl}")')
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while time.monotonic() <= deadline:
+            for sel in candidates:
+                try:
+                    loc = self.page.locator(sel)
+                    cnt = loc.count()
+                    # Prefer the last visible matching button (topmost modal layer)
+                    for idx in range(cnt - 1, -1, -1):
+                        btn = loc.nth(idx)
+                        if btn.is_visible() and not btn.is_disabled():
+                            return btn
+                except Exception:
+                    continue
+            time.sleep(0.25)
+        return None
+
+    def _submit_return_dialog(self, step: str) -> None:
+        reason_box = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=8000)
+        if not reason_box:
+            raise AutomationError("Không xuất hiện hộp thoại nhập lý do trả lại hồ sơ.", step=step)
+        reason_box.fill(self.config.return_reason)
+        time.sleep(0.3)
+
+        confirm_btn = self._find_modal_confirm_button(
+            ["Trả gói con đã chọn", "Xác nhận trả lại", "Trả lại gói", "Trả lại", "Xác nhận", "Gửi"],
+            timeout_ms=8000,
+        )
+        if not confirm_btn:
+            raise AutomationError("Không tìm thấy nút xác nhận trong hộp thoại trả lại.", step=step)
+        confirm_btn.click()
+        self._wait_network_idle(15)
+        time.sleep(0.8)
+
+    # ------------------------------------------------------------------
+    # STEP 9: Approve unit profile on Web (Secretary account)
+    # ------------------------------------------------------------------
+    def step9_approve_profile(self, unit: UnitInput, expected_version: str = "") -> Dict[str, Any]:
+        step = WorkflowStep.STEP_9_WEB_APPROVE.value
+        self.ensure_logged_in(unit.secretary_creds)
+
+        # After Desktop Step 8 submits, server backend takes ~5-30s (or more under load) to process
+        # and flip the Web row from 'Đã trả về cấp dưới'/'Đã trả xuống' -> 'Chờ phê duyệt' with 'Phê duyệt' button!
+        wait_deadline = time.monotonic() + max(90, int(self.config.action_timeout_sec))
+        row: Optional[Locator] = None
+        row_text = ""
+        ui_version = ""
+        approve_btn: Optional[Locator] = None
+        logged_wait = False
+
+        while time.monotonic() < wait_deadline:
+            self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
+            row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+            if row is None:
+                raise AutomationError(
+                    f"Không tìm thấy đơn vị '{unit.unit_code}' ({unit.excel_meta.unit_name}) trong 'Hàng chờ phê duyệt'.",
+                    step=step,
+                )
+
+            row_text = normalize_text(row.inner_text())
+            if unit.unit_code.upper() not in row_text.upper() or not unit_names_match(unit.excel_meta.unit_name, row_text):
+                raise AutomationError(
+                    f"Thông tin đơn vị trong Hàng chờ phê duyệt không khớp '{unit.unit_code} - {unit.excel_meta.unit_name}': {row_text[:200]}",
+                    step=step,
+                )
+
+            ui_version = self._extract_version(row_text)
+            if "đã phê duyệt" in row_text.lower():
+                # Only accept already-approved if version is >= expected_version
+                ver_ok = True
+                if expected_version and ui_version:
+                    try:
+                        if int(ui_version.lstrip("Vv")) < int(expected_version.lstrip("Vv")):
+                            ver_ok = False
+                    except ValueError:
+                        pass
+                if ver_ok:
+                    self.logger.info(f"[Bước 9] Đơn vị '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt'.")
+                    return {"profile_version": ui_version or expected_version, "status_approve": "Đã phê duyệt"}
+
+            cand_btn = row.locator('button:has-text("Phê duyệt")').first
+            if cand_btn.count() > 0:
+                try:
+                    cand_btn.scroll_into_view_if_needed()
+                except Exception:
+                    pass
+                if cand_btn.is_visible() and not cand_btn.is_disabled():
+                    approve_btn = cand_btn
+                    break
+
+            if not logged_wait:
+                self.logger.info(
+                    f"[Bước 9] Hồ sơ '{unit.unit_code}' đang chờ máy chủ xử lý chuyển sang 'Chờ phê duyệt' "
+                    f"(hiện tại: '{row_text[:90]}') -> tự động làm mới..."
+                )
+                logged_wait = True
+            time.sleep(3.0)
+            try:
+                self.page.reload(wait_until="domcontentloaded")
+                self._wait_network_idle(10)
+            except Exception:
+                pass
+
+        # Verify ui_version is >= expected_version if both are numeric V-versions
+        if expected_version and ui_version:
+            try:
+                exp_n = int(expected_version.lstrip("Vv"))
+                ui_n = int(ui_version.lstrip("Vv"))
+                if ui_n < exp_n:
+                    raise AutomationError(
+                        f"Phiên bản hồ sơ trên Hàng chờ phê duyệt ({ui_version}) CŨ HƠN phiên bản vừa nộp ({expected_version}).",
+                        step=step,
+                    )
+            except ValueError:
+                pass
+
+        if approve_btn is None:
+            raise AutomationError(
+                f"Không thấy nút 'Phê duyệt' tại dòng của đơn vị '{unit.unit_code}' sau khi chờ máy chủ cập nhật "
+                f"(trạng thái hiện tại: '{row_text[:100]}').",
+                step=step,
+            )
+
+        self.logger.info(f"[Bước 9] Tìm thấy '{unit.unit_code}' ({ui_version}) ở trạng thái 'Chờ phê duyệt' -> bấm 'Phê duyệt'...")
+        approve_btn.click()
+        time.sleep(0.8)
+
+        confirm_btn = self._find_modal_confirm_button(
+            ["Xác nhận phê duyệt", "Phê duyệt gói", "Phê duyệt", "Xác nhận", "Đồng ý"],
+            timeout_ms=6000,
+        )
+        if confirm_btn:
+            confirm_btn.click()
+
+        deadline = time.monotonic() + self.config.action_timeout_sec
+        approved = False
+        while time.monotonic() < deadline:
+            self._wait_network_idle(6)
+            refreshed = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+            if refreshed is not None and "đã phê duyệt" in normalize_text(refreshed.inner_text()).lower():
+                approved = True
+                break
+            time.sleep(0.8)
+
+        if not approved:
+            raise AutomationError(
+                f"Đã bấm phê duyệt cho '{unit.unit_code}' nhưng trạng thái chưa chuyển sang 'Đã phê duyệt'.",
+                step=step,
+            )
+
+        self.logger.info(f"[Bước 9] Đã phê duyệt thành công đơn vị '{unit.unit_code}' ({ui_version}).")
+        return {
+            "profile_version": ui_version or expected_version,
+            "status_approve": "Đã phê duyệt",
+        }
+
+    # ------------------------------------------------------------------
+    # STEP 10: Check group completeness (independent 2 groups) & Package
+    # ------------------------------------------------------------------
+    def _inspect_group_approval_counts(self, group: PackagingGroup) -> Tuple[int, int, List[str], str]:
+        """Parse the exact group table (Nhóm A: HĐND+UBND or Nhóm B: Đảng+MTTQ) on /hang-cho-phe-duyet.
+        Per live portal rule: 'Chỉ tính đơn vị đã tạo hồ sơ vào mẫu số' (exclude 'Chưa tạo').
+        Clears any active search filter first so all units are counted accurately.
+        Returns (approved_count, total_created_count, unapproved_labels, commune_name).
+        """
+        self._clear_search_inputs()
+        self._wait_for_approval_queue_loaded(timeout_sec=20.0)
+        raw_body = self._safe_body_text()
+        m_comm = re.search(
+            r"(?:Xã|Phường|Thị trấn|Đặc khu)\s+[^\n,|–-]+",
+            raw_body,
+            re.IGNORECASE,
+        )
+        commune_name = normalize_text(m_comm.group(0)) if m_comm else ""
+
+        # Locate the exact <table> inside the card for Group A or Group B
+        tables = self.page.locator("table")
+        target_table: Optional[Locator] = None
+        for idx in range(tables.count()):
+            t = tables.nth(idx)
+            if not t.is_visible():
+                continue
+            txt = normalize_text(t.inner_text())
+            codes = [m.group(0).upper() for m in UNIT_CODE_IN_ROW_REGEX.finditer(txt)]
+            if not codes:
+                continue
+            is_group_b = any(c.startswith(("Đ-", "D-", "MT-")) for c in codes)
+            is_group_a = any(c.startswith(("CP-", "QH-")) for c in codes)
+            if group == PackagingGroup.HDND_UBND and is_group_a:
+                target_table = t
+                break
+            if group == PackagingGroup.DANG_MTTQ and is_group_b:
+                target_table = t
+                break
+
+        if target_table is None:
+            raise AutomationError(
+                f"Không tìm thấy bảng danh sách đơn vị của {PACKAGING_GROUP_LABELS[group]} trên Hàng chờ phê duyệt.",
+                step=WorkflowStep.STEP_10_WEB_PACKAGE.value,
+            )
+
+        rows = target_table.locator("tbody tr")
+        total_created = 0
+        approved = 0
+        unapproved: List[str] = []
+
+        for i in range(rows.count()):
+            r = rows.nth(i)
+            if not r.is_visible():
+                continue
+            rtxt = normalize_text(r.inner_text())
+            low = rtxt.lower()
+            if not rtxt or "chưa tạo" in low:
+                continue
+            total_created += 1
+            if "đã phê duyệt" in low:
+                approved += 1
+            else:
+                unapproved.append(rtxt[:80])
+
+        return approved, total_created, unapproved, commune_name
+
+    def step10_check_and_package(self, unit: UnitInput) -> Dict[str, Any]:
+        """Step 10: Independently check the unit's group (Nhóm A or Nhóm B) on /hang-cho-phe-duyet.
+        Package ONLY when 100% of created unit profiles in THAT group are `Đã phê duyệt`.
+        """
+        step = WorkflowStep.STEP_10_WEB_PACKAGE.value
+        self.ensure_logged_in(unit.secretary_creds)
+        self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
+
+        row = self._find_unit_tr_on_approval_queue(unit.unit_code, unit_name=unit.excel_meta.unit_name)
+        row_ctx = normalize_text(row.inner_text()) if row else ""
+        group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name, row_ctx)
+        if group == PackagingGroup.UNKNOWN:
+            raise AutomationError(
+                f"Không xác định được đơn vị '{unit.unit_code}' thuộc Nhóm A (HĐND+UBND) hay Nhóm B (Đảng+MTTQ).",
+                step=step,
+            )
+
+        approved_cnt, total_created, unapproved_list, commune_name = self._inspect_group_approval_counts(group)
+        if total_created == 0:
+            raise AutomationError(
+                f"Bảng {PACKAGING_GROUP_LABELS[group]} không có đơn vị nào đã tạo hồ sơ để kiểm tra đóng gói.",
+                step=step,
+            )
+
+        if approved_cnt < total_created:
+            msg = (
+                f"Chưa đủ đơn vị {PACKAGING_GROUP_LABELS[group]} "
+                f"({approved_cnt}/{total_created} hồ sơ đã duyệt) — không đóng gói."
+            )
+            self.logger.info(f"[Bước 10] {msg} Còn thiếu: {unapproved_list[:5]}")
+            return {
+                "packaged": False,
+                "commune_name": commune_name,
+                "packaging_group": group.value,
+                "approved_count": approved_cnt,
+                "total_count": total_created,
+                "status_package": msg,
+            }
+
+        # 100% of created units in THIS group are approved -> Go to /tra-lai-phe-duyet & 'Giao nộp lại cả gói'
+        self.logger.info(
+            f"[Bước 10] Đã đủ {approved_cnt}/{total_created} đơn vị cho {PACKAGING_GROUP_LABELS[group]}! "
+            f"Vào 'Gói hồ sơ bị trả lại' để đóng gói và gửi lên cấp trên..."
+        )
+        self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
+
+        pkg_kw = "ubnd" if group == PackagingGroup.HDND_UBND else "đảng"
+        pkg_row = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
+        if pkg_row.count() > 0 and pkg_row.is_visible():
+            vbtn = pkg_row.locator('button:has-text("Xem gói")').first
+            if vbtn.count() > 0 and vbtn.is_visible():
+                vbtn.click()
+                self._wait_network_idle(10)
+
+        pkg_btn = self._find_first_visible(
+            [
+                'button:has-text("Giao nộp lại cả gói")',
+                'button:has-text("Đóng gói và giao nộp lại")',
+                'button:has-text("Đóng gói và gửi lên cấp trên")',
+            ],
+            timeout_ms=6000,
+        )
+
+        # If no returned package on /tra-lai-phe-duyet, package via /hang-cho-phe-duyet card's 'Đóng gói & giao nộp'
+        if not pkg_btn or pkg_btn.is_disabled():
+            self._goto_route("/hang-cho-phe-duyet", step)
+            all_pkg_btns = self.page.locator('button:has-text("Đóng gói & giao nộp")')
+            idx = 0 if group == PackagingGroup.HDND_UBND else 1
+            if all_pkg_btns.count() > idx:
+                pkg_btn = all_pkg_btns.nth(idx)
+            elif all_pkg_btns.count() > 0:
+                pkg_btn = all_pkg_btns.first
+
+        if not pkg_btn or not pkg_btn.is_visible() or pkg_btn.is_disabled():
+            # Check if THIS group's package was ALREADY packaged & sent to cấp trên beforehand (e.g. manual packaging)
+            body_pkg_low = self._safe_body_text().lower()
+            if any(
+                m in body_pkg_low
+                for m in (
+                    "trạng thái: chờ phê duyệt",
+                    "trạng thái: đã phê duyệt",
+                    "đã giao nộp lại nguyên gói",
+                    "chờ cấp trên phê duyệt",
+                    "đã gửi lên cấp trên",
+                )
+            ) and "bị trả lại" not in body_pkg_low:
+                msg = f"Gói {PACKAGING_GROUP_LABELS[group]} ({approved_cnt}/{total_created}) đã được đóng gói & gửi lên cấp trên từ trước."
+                self.logger.info(f"[Bước 10] {msg}")
+                return {
+                    "packaged": True,
+                    "commune_name": commune_name,
+                    "packaging_group": group.value,
+                    "approved_count": approved_cnt,
+                    "total_count": total_created,
+                    "status_package": msg,
+                }
+            raise AutomationError(
+                f"Đã đủ {approved_cnt}/{total_created} đơn vị nhưng nút Đóng gói/Giao nộp lại chưa khả dụng.",
+                step=step,
+            )
+
+        try:
+            pkg_btn.scroll_into_view_if_needed()
+        except Exception:
+            pass
+        pkg_btn.click()
+        time.sleep(0.8)
+
+        exp_box = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=4000)
+        if exp_box:
+            exp_box.fill(self.config.explanation_text)
+            time.sleep(0.3)
+
+        confirm_btn = self._find_modal_confirm_button(
+            ["Giao nộp lại cả gói", "Giao nộp lại", "Giao nộp gói", "Đóng gói", "Xác nhận", "Gửi"],
+            timeout_ms=10000,
+        )
+        if not confirm_btn:
+            raise AutomationError("Không tìm thấy nút xác nhận đóng gói/giao nộp trong hộp thoại.", step=step)
+        confirm_btn.click()
+
+        deadline = time.monotonic() + self.config.action_timeout_sec
+        sent_ok = False
+        while time.monotonic() < deadline:
+            self._wait_network_idle(6)
+            body_low = self._safe_body_text().lower()
+            if any(
+                m in body_low
+                for m in [
+                    "đã giao nộp lại nguyên gói",
+                    "đã đóng gói và giao nộp",
+                    "đã giao nộp gói",
+                    "đã giao nộp lại",
+                    "giao nộp lại thành công",
+                    "không có gói nào bị cấp trên trả lại",
+                    "đang chờ cấp trên xử lý",
+                    "chờ cấp trên phê duyệt",
+                    "đã gửi lên cấp trên",
+                ]
+            ):
+                sent_ok = True
+                break
+            time.sleep(0.8)
+
+        if not sent_ok:
+            raise AutomationError(
+                f"Đã bấm đóng gói {PACKAGING_GROUP_LABELS[group]} nhưng chưa xác nhận được trạng thái gửi thành công.",
+                step=step,
+            )
+
+        msg = f"Đã đóng gói & gửi lên cấp trên ({PACKAGING_GROUP_LABELS[group]}: {approved_cnt}/{total_created})"
+        self.logger.info(f"[Bước 10] {msg}")
+        return {
+            "packaged": True,
+            "commune_name": commune_name,
+            "packaging_group": group.value,
+            "approved_count": approved_cnt,
+            "total_count": total_created,
+            "status_package": msg,
+        }
+
+    def inspect_diagnostics(self) -> Dict[str, Any]:
+        self.start()
+        self.page.goto(self._base_url(), wait_until="domcontentloaded", timeout=30000)
+        self._wait_network_idle(10)
+        return {
+            "url": self.page.url,
+            "title": self.page.title(),
+            "has_login_form": self._is_on_login_page(),
+        }
