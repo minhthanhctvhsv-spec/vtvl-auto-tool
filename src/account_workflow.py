@@ -300,7 +300,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.WEB_ERROR,
-                                note=str(exc),
+                                note=f"[{target.account_type}] {target.username}: {exc}",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out, dry_run=dry_run)
@@ -315,7 +315,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.NOT_FOUND,
-                                note="Không tìm thấy đúng tên đăng nhập trên /nguoi-dung.",
+                                note=f"[{target.account_type}] Không tìm thấy đúng tên đăng nhập '{target.username}' trên /nguoi-dung.",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out, dry_run=dry_run)
@@ -330,7 +330,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.AMBIGUOUS_MATCH,
-                                note=f"Tìm thấy {len(exact_matches)} dòng trùng tên đăng nhập trên /nguoi-dung.",
+                                note=f"[{target.account_type}] Tìm thấy {len(exact_matches)} dòng trùng '{target.username}' trên /nguoi-dung.",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out, dry_run=dry_run)
@@ -345,7 +345,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.SKIPPED_INACTIVE,
-                                note=f"Tài khoản đang Ngừng sử dụng ({matched.status_raw}).",
+                                note=f"[{target.account_type}] Tài khoản '{target.username}' đang Ngừng sử dụng ({matched.status_raw}).",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out, dry_run=dry_run)
@@ -360,7 +360,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.SKIPPED_MUST_CHANGE,
-                                note="Đang ở trạng thái 'Phải đổi mật khẩu' (bỏ qua để không ghi đè MK tạm cũ; tích Reset lại nếu muốn đặt lại).",
+                                note=f"[{target.account_type}] '{target.username}' đang 'Phải đổi mật khẩu' (bỏ qua để không ghi đè MK tạm cũ; tích Reset lại nếu muốn đặt lại).",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out, dry_run=dry_run)
@@ -409,7 +409,7 @@ class AccountWorkflowEngine:
                                 row_indices=target.row_indices,
                                 sheet_name=resolved_sheet,
                                 status=AccountProcessStatus.WEB_ERROR,
-                                note=str(exc),
+                                note=f"[{target.account_type}] {target.username}: {exc}",
                                 timestamp=now_vn_timestamp(),
                             )
                             store.write_temp_password_outcome(out_err, dry_run=False)
@@ -458,7 +458,7 @@ class AccountWorkflowEngine:
                 else:
                     self.logger.info("=== PHA 2A: Không có TK Bí thư nào cần đổi mật khẩu. ===")
             else:
-                self.logger.info("=== PHA 2A: Đang tắt 'Dùng TK Bí thư' -> bỏ qua đổi MK Bí thư. ===")
+                self.logger.info("=== PHA 2A: Bỏ qua đổi MK Bí thư (use_secretary=False). ===")
 
             # ============ PHASE 2B: Change Data-Entry (kekhai) ONLY on Desktop App ============
             _, kk_targets = store.fetch_password_change_targets(

@@ -25,7 +25,13 @@ from .account_models import AccountRow, MatchItem, MatchReport, MatchStatus
 from .constants import FILE_UNIT_INFO_DEFAULT
 from .validator import UNIT_CODE_REGEX, parse_credentials_line, strip_vietnamese_accents
 
-IGNORED_FILENAMES_CF = frozenset({"ket_qua.xlsx", "doi_soat_ghep_file.xlsx", "vtvl_sheet_mau.xlsx"})
+IGNORED_FILENAMES_CF = frozenset({
+    "ket_qua.xlsx",
+    "doi_soat_ghep_file.xlsx",
+    "vtvl_sheet_mau.xlsx",
+    "vtvl_mau_doimk_toantrinh_cd1_3.xlsx",
+    "vtvl_mau_nhaplieu_cd2.xlsx",
+})
 
 
 def extract_unit_code_from_filename(file_name: str) -> str:

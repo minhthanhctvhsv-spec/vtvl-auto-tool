@@ -742,6 +742,10 @@ class VTVLWebDriver:
         # First visit /tra-lai-phe-duyet as required so we inspect any parent returned package context
         self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table")
         returned_page_body = normalize_text(self._safe_body_text())
+        has_returned_package_on_page = (
+            bool(returned_page_body)
+            and "không có gói nào bị cấp trên trả lại" not in returned_page_body.lower()
+        )
 
         # Also inspect target row on /hang-cho-phe-duyet (displays exact code, name, version, status, actions)
         self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
@@ -814,7 +818,7 @@ class VTVLWebDriver:
         row_return_btn = row.locator('button:has-text("Trả lại")').first
         if row_return_btn.count() > 0:
             row_return_btn.scroll_into_view_if_needed()
-        if row_return_btn.count() > 0 and row_return_btn.is_visible():
+        if row_return_btn.count() > 0 and row_return_btn.is_visible() and not row_return_btn.is_disabled():
             self.logger.info(
                 f"[{tag}] '{unit.unit_code}' ({ui_version or row_text[:60]}) đang 'Chờ phê duyệt' -> bấm 'Trả lại' trực tiếp..."
             )
@@ -822,126 +826,152 @@ class VTVLWebDriver:
             time.sleep(0.5)
             self._submit_return_dialog(step)
         else:
-            # Case C: Already 'Đã phê duyệt' inside a returned parent package -> return via /tra-lai-phe-duyet
-            self.logger.info(
-                f"[{tag}] '{unit.unit_code}' ({ui_version}) đang ở trạng thái '{row_text[:80]}' "
-                f"-> sang 'Gói hồ sơ bị trả lại' bấm 'Trả gói con xuống cấp dưới'..."
-            )
-            self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
-            group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name, returned_page_body)
-            pkg_kw = "ubnd" if group == PackagingGroup.HDND_UBND else "đảng"
-            pkg_row = None
-            if is_upper_tier:
-                upper_ret_matches = self._scan_visible_tr_for_upper_commune(unit)
-                if len(upper_ret_matches) == 1:
-                    pkg_row = upper_ret_matches[0][1]
-            if pkg_row is None:
-                cand_pkg = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
-                if cand_pkg.count() > 0 and cand_pkg.is_visible():
-                    pkg_row = cand_pkg
-            if pkg_row is not None:
-                vbtn = pkg_row.locator('button:has-text("Xem gói")').first
-                if vbtn.count() > 0 and vbtn.is_visible():
-                    vbtn.click()
-                    self._wait_network_idle(10)
+            # Case C: Target row is 'Đã phê duyệt' (no direct 'Trả lại' button yet).
+            # Handle ALL 3 live VTVL portal pathways in exact priority:
+            #   C1. No returned package at /tra-lai-phe-duyet & row has 'Hủy phê duyệt' / 'Hủy duyệt' button
+            #       -> cancel approval on the row -> wait for 'Trả lại' -> return to unit!
+            #   C2. No returned package at /tra-lai-phe-duyet & group card has 'Hủy giao nộp' button
+            #       (commune submitted package to upper tier, upper tier hasn't approved/returned yet)
+            #       -> click 'Hủy giao nộp' -> cancel row approval if shown -> click 'Trả lại'!
+            #   C3. Upper tier returned the parent package -> /tra-lai-phe-duyet -> 'Trả gói con xuống cấp dưới'!
+            handled_via_approval_queue = False
+            unit_group = self._classify_packaging_group(unit.unit_code, unit.excel_meta.unit_name, returned_page_body)
+            pkg_kw_chk = "ubnd" if unit_group == PackagingGroup.HDND_UBND else "đảng"
+            has_returned_pkg_for_group = has_returned_package_on_page and (pkg_kw_chk in returned_page_body.lower())
 
-            sub_ret_btn = self._find_first_visible(
-                ['button:has-text("Trả gói con xuống cấp dưới")'] + selector_list(self.selectors, "web", "common", "return_package_btn"),
-                timeout_ms=8000,
-            )
-            if not sub_ret_btn or sub_ret_btn.is_disabled():
-                ret_low = self._safe_body_text().lower()
-                if "không có gói nào bị cấp trên trả lại" in ret_low and "đã phê duyệt" in row_low:
+            if not has_returned_pkg_for_group and not is_upper_tier:
+                handled_via_approval_queue = self._try_cancel_and_return_on_approval_queue(
+                    unit=unit,
+                    row=row,
+                    group=unit_group,
+                    step=step,
+                    tag=tag,
+                )
+
+            if not handled_via_approval_queue:
+                # Case C3: Already 'Đã phê duyệt' inside a returned parent package -> return via /tra-lai-phe-duyet
+                self.logger.info(
+                    f"[{tag}] '{unit.unit_code}' ({ui_version}) đang ở trạng thái '{row_text[:100]}' "
+                    f"-> sang 'Gói hồ sơ bị trả lại' bấm 'Trả gói con xuống cấp dưới'..."
+                )
+                self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
+                group = unit_group
+                pkg_kw = "ubnd" if group == PackagingGroup.HDND_UBND else "đảng"
+                pkg_row = None
+                if is_upper_tier:
+                    upper_ret_matches = self._scan_visible_tr_for_upper_commune(unit)
+                    if len(upper_ret_matches) == 1:
+                        pkg_row = upper_ret_matches[0][1]
+                if pkg_row is None:
+                    cand_pkg = self.page.locator(f'table tbody tr:has-text("{pkg_kw}")').first
+                    if cand_pkg.count() > 0 and cand_pkg.is_visible():
+                        pkg_row = cand_pkg
+                if pkg_row is not None:
+                    vbtn = pkg_row.locator('button:has-text("Xem gói")').first
+                    if vbtn.count() > 0 and vbtn.is_visible():
+                        vbtn.click()
+                        self._wait_network_idle(10)
+
+                sub_ret_btn = self._find_first_visible(
+                    ['button:has-text("Trả gói con xuống cấp dưới")'] + selector_list(self.selectors, "web", "common", "return_package_btn"),
+                    timeout_ms=8000,
+                )
+                if not sub_ret_btn or sub_ret_btn.is_disabled():
+                    ret_low = self._safe_body_text().lower()
+                    if "không có gói nào bị cấp trên trả lại" in ret_low and "đã phê duyệt" in row_low:
+                        raise AutomationError(
+                            f"Đơn vị/gói '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt', "
+                            f"không có nút 'Hủy phê duyệt'/'Hủy giao nộp' trên Hàng chờ phê duyệt và hiện KHÔNG có gói nào "
+                            f"bị cấp trên trả lại (gói đã bị cấp trên khóa hoặc phê duyệt).",
+                            step=step,
+                            detail={"no_retry": True},
+                        )
                     raise AutomationError(
-                        f"Đơn vị/gói '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt' và hiện KHÔNG có gói nào bị cấp trên trả lại (gói đã gửi lên cấp trên).",
+                        f"Không tìm thấy nút trả lại khả dụng cho '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
                         step=step,
                     )
-                raise AutomationError(
-                    f"Không tìm thấy nút trả lại khả dụng cho '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
-                    step=step,
+                sub_ret_btn.click()
+                time.sleep(0.6)
+
+                # Inside 'Trả gói con xuống cấp dưới' dialog: match exact unit (or unique commune package on upper tier)
+                dlg = self._find_first_visible(
+                    [
+                        '[role="dialog"]:has-text("Trả gói con")',
+                        '.fixed:has-text("Trả gói con xuống cấp dưới")',
+                        '[role="dialog"]',
+                    ],
+                    timeout_ms=6000,
                 )
-            sub_ret_btn.click()
-            time.sleep(0.6)
+                if dlg is not None:
+                    labels = dlg.locator("label")
+                    cb_count = labels.count()
+                    if cb_count > 0:
+                        matches: List[Tuple[str, Locator]] = []
+                        for i in range(cb_count):
+                            lbl = labels.nth(i)
+                            try:
+                                if not lbl.is_visible() or lbl.locator('input[type="checkbox"]').count() == 0:
+                                    continue
+                                lbl_txt = normalize_text(lbl.inner_text())
+                                if not lbl_txt:
+                                    continue
+                                has_any_code = UNIT_CODE_REGEX.search(lbl_txt) is not None
+                                if has_any_code:
+                                    matched = contains_exact_unit_code(lbl_txt, unit.unit_code)
+                                else:
+                                    matched = unit_names_match(unit.excel_meta.unit_name, lbl_txt)
+                                if not matched and is_upper_tier:
+                                    matched = self._upper_row_matches_commune(lbl_txt, unit)
+                                if matched:
+                                    matches.append((lbl_txt, lbl))
+                            except Exception:
+                                continue
 
-            # Inside 'Trả gói con xuống cấp dưới' dialog: match exact unit (or unique commune package on upper tier)
-            dlg = self._find_first_visible(
-                [
-                    '[role="dialog"]:has-text("Trả gói con")',
-                    '.fixed:has-text("Trả gói con xuống cấp dưới")',
-                    '[role="dialog"]',
-                ],
-                timeout_ms=6000,
-            )
-            if dlg is not None:
-                labels = dlg.locator("label")
-                cb_count = labels.count()
-                if cb_count > 0:
-                    matches: List[Tuple[str, Locator]] = []
-                    for i in range(cb_count):
-                        lbl = labels.nth(i)
+                        if len(matches) > 1:
+                            # Narrow by tighter full normalized name match
+                            full_norm = normalize_vn_tone_and_abbrevs(unit.excel_meta.unit_name)
+                            narrow = [
+                                m for m in matches
+                                if full_norm and full_norm in normalize_vn_tone_and_abbrevs(m[0])
+                            ]
+                            if len(narrow) == 1:
+                                matches = narrow
+                            elif is_upper_tier:
+                                matches = self._narrow_upper_matches_by_group(matches, unit)
+
+                        if len(matches) == 0:
+                            raise AutomationError(
+                                f"Không tìm thấy đơn vị/gói '{unit.unit_code} - {unit.excel_meta.unit_name}' "
+                                f"trong danh sách gói con của hộp thoại 'Trả gói con xuống cấp dưới'.",
+                                step=step,
+                            )
+                        if len(matches) > 1:
+                            ambig = "; ".join(m[0][:80] for m in matches[:4])
+                            raise AutomationError(
+                                f"Có {len(matches)} gói con trùng khớp '{unit.excel_meta.unit_name}' trong hộp thoại trả gói con: {ambig}. Dừng để tránh trả nhầm!",
+                                step=step,
+                            )
+
+                        matched_txt, matched_lbl = matches[0]
+                        cb = matched_lbl.locator('input[type="checkbox"]').first
                         try:
-                            if not lbl.is_visible() or lbl.locator('input[type="checkbox"]').count() == 0:
-                                continue
-                            lbl_txt = normalize_text(lbl.inner_text())
-                            if not lbl_txt:
-                                continue
-                            has_any_code = UNIT_CODE_REGEX.search(lbl_txt) is not None
-                            if has_any_code:
-                                matched = contains_exact_unit_code(lbl_txt, unit.unit_code)
-                            else:
-                                matched = unit_names_match(unit.excel_meta.unit_name, lbl_txt)
-                            if not matched and is_upper_tier:
-                                matched = self._upper_row_matches_commune(lbl_txt, unit)
-                            if matched:
-                                matches.append((lbl_txt, lbl))
+                            matched_lbl.scroll_into_view_if_needed()
                         except Exception:
-                            continue
+                            pass
+                        if not cb.is_checked():
+                            cb.check()
+                            time.sleep(0.3)
+                        if not cb.is_checked():
+                            matched_lbl.click()
+                            time.sleep(0.3)
+                        if not cb.is_checked():
+                            raise AutomationError(
+                                f"Không thể tích chọn checkbox gói con '{matched_txt[:100]}'.",
+                                step=step,
+                            )
+                        self.logger.info(f"[{tag}] Đã chọn đúng gói con để trả xuống: '{matched_txt[:110]}'")
 
-                    if len(matches) > 1:
-                        # Narrow by tighter full normalized name match
-                        full_norm = normalize_vn_tone_and_abbrevs(unit.excel_meta.unit_name)
-                        narrow = [
-                            m for m in matches
-                            if full_norm and full_norm in normalize_vn_tone_and_abbrevs(m[0])
-                        ]
-                        if len(narrow) == 1:
-                            matches = narrow
-                        elif is_upper_tier:
-                            matches = self._narrow_upper_matches_by_group(matches, unit)
-
-                    if len(matches) == 0:
-                        raise AutomationError(
-                            f"Không tìm thấy đơn vị/gói '{unit.unit_code} - {unit.excel_meta.unit_name}' "
-                            f"trong danh sách gói con của hộp thoại 'Trả gói con xuống cấp dưới'.",
-                            step=step,
-                        )
-                    if len(matches) > 1:
-                        ambig = "; ".join(m[0][:80] for m in matches[:4])
-                        raise AutomationError(
-                            f"Có {len(matches)} gói con trùng khớp '{unit.excel_meta.unit_name}' trong hộp thoại trả gói con: {ambig}. Dừng để tránh trả nhầm!",
-                            step=step,
-                        )
-
-                    matched_txt, matched_lbl = matches[0]
-                    cb = matched_lbl.locator('input[type="checkbox"]').first
-                    try:
-                        matched_lbl.scroll_into_view_if_needed()
-                    except Exception:
-                        pass
-                    if not cb.is_checked():
-                        cb.check()
-                        time.sleep(0.3)
-                    if not cb.is_checked():
-                        matched_lbl.click()
-                        time.sleep(0.3)
-                    if not cb.is_checked():
-                        raise AutomationError(
-                            f"Không thể tích chọn checkbox gói con '{matched_txt[:100]}'.",
-                            step=step,
-                        )
-                    self.logger.info(f"[{tag}] Đã chọn đúng gói con để trả xuống: '{matched_txt[:110]}'")
-
-            self._submit_return_dialog(step)
+                self._submit_return_dialog(step)
 
         # Verify status actually changed on /hang-cho-phe-duyet
         deadline = time.monotonic() + self.config.action_timeout_sec
@@ -994,6 +1024,246 @@ class VTVLWebDriver:
                     continue
             time.sleep(0.25)
         return None
+
+    def _find_group_card_and_table(self, group: PackagingGroup) -> Tuple[Optional[Locator], Optional[Locator]]:
+        """Locate the exact group card container (Nhóm A: HĐND+UBND or Nhóm B: Đảng+MTTQ) and its <table>."""
+        tables = self.page.locator("table")
+        target_table: Optional[Locator] = None
+        for idx in range(tables.count()):
+            t = tables.nth(idx)
+            try:
+                if not t.is_visible():
+                    continue
+                txt = normalize_text(t.inner_text())
+                codes = [m.group(0).upper() for m in UNIT_CODE_IN_ROW_REGEX.finditer(txt)]
+                if not codes:
+                    continue
+                is_group_b = any(c.startswith(("Đ-", "D-", "MT-")) for c in codes)
+                is_group_a = any(c.startswith(("CP-", "QH-")) for c in codes)
+                if group == PackagingGroup.HDND_UBND and is_group_a:
+                    target_table = t
+                    break
+                if group == PackagingGroup.DANG_MTTQ and is_group_b:
+                    target_table = t
+                    break
+            except Exception:
+                continue
+
+        if target_table is None:
+            return None, None
+
+        # Walk up from target_table to find the enclosing group card (contains the group title or packaging footer)
+        card: Optional[Locator] = None
+        group_markers = (
+            ("nhóm a", "hđnd + ubnd", "đóng gói & giao nộp")
+            if group == PackagingGroup.HDND_UBND
+            else ("nhóm b", "đảng ủy + mttq", "đóng gói & giao nộp")
+        )
+        for depth in range(1, 8):
+            xpath = "xpath=" + "/".join([".."] * depth)
+            try:
+                anc = target_table.locator(xpath)
+                if anc.count() == 0:
+                    break
+                # Stop before enclosing BOTH group tables together!
+                if anc.locator("table").count() > 1:
+                    break
+                atxt = normalize_text(anc.inner_text()).lower()
+                if any(m in atxt for m in group_markers):
+                    card = anc
+            except Exception:
+                break
+        return card, target_table
+
+    def _expand_group_table_page_size(self, group_card: Optional[Locator]) -> None:
+        """If the group card has a 'Số dòng mỗi trang' dropdown (default 20) and >20 rows, expand to max page size."""
+        if group_card is None:
+            return
+        try:
+            card_txt = normalize_text(group_card.inner_text())
+            m_tot = re.search(r"tổng số\s+(\d+)\s+bản ghi", card_txt, re.IGNORECASE)
+            if m_tot and int(m_tot.group(1)) <= 20:
+                return
+            # Try native <select> or Ant/custom combobox inside group_card
+            sel_el = group_card.locator("select").first
+            if sel_el.count() > 0 and sel_el.is_visible():
+                opts = sel_el.locator("option")
+                best_val = ""
+                best_num = 0
+                for i in range(opts.count()):
+                    v = (opts.nth(i).get_attribute("value") or opts.nth(i).inner_text() or "").strip()
+                    digits = re.findall(r"\d+", v)
+                    if digits and int(digits[0]) > best_num:
+                        best_num = int(digits[0])
+                        best_val = v
+                if best_val and best_num > 20:
+                    sel_el.select_option(value=best_val)
+                    self._wait_network_idle(10)
+                    time.sleep(0.5)
+                    return
+
+            # Custom dropdown button displaying current page size (e.g. button/combobox showing '20')
+            pg_btn = group_card.locator('button:has-text("20"), [role="combobox"]:has-text("20")').last
+            if pg_btn.count() > 0 and pg_btn.is_visible():
+                pg_btn.click()
+                time.sleep(0.4)
+                for big in ("100", "50"):
+                    opt = self._find_first_visible(
+                        [
+                            f'[role="option"]:has-text("{big}")',
+                            f'.ant-select-item-option:has-text("{big}")',
+                            f'li:has-text("{big}")',
+                            f'button:has-text("{big}")',
+                        ],
+                        timeout_ms=1200,
+                    )
+                    if opt is not None:
+                        opt.click()
+                        self._wait_network_idle(10)
+                        time.sleep(0.5)
+                        return
+                try:
+                    self.page.keyboard.press("Escape")
+                except Exception:
+                    pass
+        except Exception as exc:
+            self.logger.debug(f"[Web] Không đổi được Số dòng mỗi trang ({exc}).")
+
+    def _confirm_optional_dialog(self, confirm_labels: List[str], fill_reason: bool = False) -> bool:
+        """If clicking a button opened a confirmation modal/dialog, fill optional reason & click confirm."""
+        time.sleep(0.5)
+        if fill_reason:
+            rbox = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=2000)
+            if rbox is not None:
+                rbox.fill(self.config.return_reason)
+                time.sleep(0.25)
+        cbtn = self._find_modal_confirm_button(confirm_labels, timeout_ms=3500)
+        if cbtn is not None:
+            cbtn.click()
+            self._wait_network_idle(12)
+            time.sleep(0.8)
+            return True
+        self._wait_network_idle(8)
+        time.sleep(0.6)
+        return False
+
+    def _try_cancel_and_return_on_approval_queue(
+        self,
+        unit: UnitInput,
+        row: Locator,
+        group: PackagingGroup,
+        step: str,
+        tag: str,
+    ) -> bool:
+        """Handle live VTVL states on /hang-cho-phe-duyet when /tra-lai-phe-duyet is empty:
+          1. Group card has 'Hủy giao nộp' (commune submitted package to TP, TP hasn't approved/returned yet)
+             -> click 'Hủy giao nộp' -> confirm -> reload row.
+          2. Row has 'Hủy phê duyệt' / 'Hủy duyệt' (unit approved, package open at commune)
+             -> click 'Hủy phê duyệt' -> confirm -> wait for 'Trả lại' button -> click 'Trả lại' & submit reason!
+        Returns True iff return dialog was successfully submitted via this pathway.
+        """
+        def _find_row_cancel_btn(r_loc: Locator) -> Optional[Locator]:
+            for lbl in ("Hủy phê duyệt", "Hủy duyệt", "Hủy giao nộp"):
+                b = r_loc.locator(f'button:has-text("{lbl}")').first
+                try:
+                    if b.count() > 0:
+                        b.scroll_into_view_if_needed()
+                        if b.is_visible() and not b.is_disabled():
+                            return b
+                except Exception:
+                    continue
+            return None
+
+        cancel_row_btn = _find_row_cancel_btn(row)
+
+        # Pathway C2: If no row-level 'Hủy phê duyệt' yet, check the group card for 'Hủy giao nộp'
+        if cancel_row_btn is None and group in (PackagingGroup.HDND_UBND, PackagingGroup.DANG_MTTQ):
+            group_card, _ = self._find_group_card_and_table(group)
+            if group_card is not None:
+                cancel_pkg_btn = None
+                for lbl in ("Hủy giao nộp", "Hủy nộp gói", "Hủy đóng gói"):
+                    cand = group_card.locator(f'button:has-text("{lbl}")').first
+                    try:
+                        if cand.count() > 0:
+                            cand.scroll_into_view_if_needed()
+                            if cand.is_visible() and not cand.is_disabled():
+                                cancel_pkg_btn = cand
+                                break
+                    except Exception:
+                        continue
+                if cancel_pkg_btn is not None:
+                    btn_name = normalize_text(cancel_pkg_btn.inner_text())
+                    self.logger.info(
+                        f"[{tag}] Gói {PACKAGING_GROUP_LABELS[group]} đã giao nộp nhưng chưa khóa -> "
+                        f"bấm '{btn_name}' ngay trên Hàng chờ phê duyệt..."
+                    )
+                    cancel_pkg_btn.click()
+                    self._confirm_optional_dialog(
+                        ["Hủy giao nộp", "Hủy nộp", "Xác nhận hủy", "Xác nhận", "Đồng ý"],
+                        fill_reason=True,
+                    )
+                    # Wait for row to refresh and expose either 'Hủy phê duyệt' or 'Trả lại'
+                    wait_end = time.monotonic() + min(25.0, float(self.config.action_timeout_sec))
+                    while time.monotonic() < wait_end:
+                        refreshed_row = self._find_unit_tr_on_approval_queue(
+                            unit.unit_code, unit_name=unit.excel_meta.unit_name, timeout_sec=8.0
+                        )
+                        if refreshed_row is not None:
+                            row = refreshed_row
+                            ret_now = row.locator('button:has-text("Trả lại")').first
+                            if ret_now.count() > 0 and ret_now.is_visible() and not ret_now.is_disabled():
+                                self.logger.info(f"[{tag}] Sau 'Hủy giao nộp' đã hiện nút 'Trả lại' -> bấm 'Trả lại'...")
+                                ret_now.click()
+                                time.sleep(0.5)
+                                self._submit_return_dialog(step)
+                                return True
+                            cancel_row_btn = _find_row_cancel_btn(row)
+                            if cancel_row_btn is not None:
+                                break
+                        time.sleep(0.8)
+
+        # Pathway C1: Row has 'Hủy phê duyệt' -> cancel approval -> wait for 'Trả lại' -> submit return
+        if cancel_row_btn is None:
+            return False
+
+        cancel_lbl = normalize_text(cancel_row_btn.inner_text())
+        self.logger.info(
+            f"[{tag}] '{unit.unit_code}' đang 'Đã phê duyệt' và có sẵn nút '{cancel_lbl}' -> "
+            f"bấm '{cancel_lbl}' để chuyển về 'Chờ phê duyệt'..."
+        )
+        cancel_row_btn.click()
+        self._confirm_optional_dialog(
+            ["Hủy phê duyệt", "Hủy duyệt", "Xác nhận hủy", "Xác nhận", "Đồng ý"],
+            fill_reason=True,
+        )
+
+        # Wait for the row to flip to 'Chờ phê duyệt' with a visible enabled 'Trả lại' button
+        wait_end = time.monotonic() + min(30.0, float(self.config.action_timeout_sec))
+        while time.monotonic() < wait_end:
+            refreshed = self._find_unit_tr_on_approval_queue(
+                unit.unit_code, unit_name=unit.excel_meta.unit_name, timeout_sec=8.0
+            )
+            if refreshed is not None:
+                ret_btn = refreshed.locator('button:has-text("Trả lại")').first
+                try:
+                    if ret_btn.count() > 0:
+                        ret_btn.scroll_into_view_if_needed()
+                        if ret_btn.is_visible() and not ret_btn.is_disabled():
+                            self.logger.info(
+                                f"[{tag}] Đã hủy phê duyệt '{unit.unit_code}' thành công -> bấm 'Trả lại' về đơn vị..."
+                            )
+                            ret_btn.click()
+                            time.sleep(0.5)
+                            self._submit_return_dialog(step)
+                            return True
+                except Exception:
+                    pass
+            time.sleep(0.8)
+
+        raise AutomationError(
+            f"Đã bấm '{cancel_lbl}' cho '{unit.unit_code}' nhưng sau khi chờ vẫn chưa hiện nút 'Trả lại' trên Hàng chờ phê duyệt.",
+            step=step,
+        )
 
     def _submit_return_dialog(self, step: str) -> None:
         reason_box = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=8000)
@@ -1137,10 +1407,28 @@ class VTVLWebDriver:
     # ------------------------------------------------------------------
     # STEP 10: Check group completeness (independent 2 groups) & Package
     # ------------------------------------------------------------------
+    def _parse_group_card_kpi(self, group_card: Optional[Locator]) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+        """Parse KPI summary badges inside a group card: ('Đã tạo X/Y', 'Đã duyệt A', 'Chờ xử lý P').
+        Returns (approved_kpi, created_kpi, pending_kpi) or (None, None, None) if not present.
+        """
+        if group_card is None:
+            return None, None, None
+        try:
+            txt = normalize_text(group_card.inner_text())
+            m_created = re.search(r"đã tạo\s+(\d+)\s*/\s*\d+", txt, re.IGNORECASE)
+            m_approved = re.search(r"đã duyệt\s+(\d+)", txt, re.IGNORECASE)
+            m_pending = re.search(r"chờ xử lý\s+(\d+)", txt, re.IGNORECASE)
+            created_v = int(m_created.group(1)) if m_created else None
+            approved_v = int(m_approved.group(1)) if m_approved else None
+            pending_v = int(m_pending.group(1)) if m_pending else None
+            return approved_v, created_v, pending_v
+        except Exception:
+            return None, None, None
+
     def _inspect_group_approval_counts(self, group: PackagingGroup) -> Tuple[int, int, List[str], str]:
         """Parse the exact group table (Nhóm A: HĐND+UBND or Nhóm B: Đảng+MTTQ) on /hang-cho-phe-duyet.
         Per live portal rule: 'Chỉ tính đơn vị đã tạo hồ sơ vào mẫu số' (exclude 'Chưa tạo').
-        Clears any active search filter first so all units are counted accurately.
+        Expands page size (>20 rows) and cross-checks KPI cards so multi-page communes NEVER miscount!
         Returns (approved_count, total_created_count, unapproved_labels, commune_name).
         """
         self._clear_search_inputs()
@@ -1153,31 +1441,16 @@ class VTVLWebDriver:
         )
         commune_name = normalize_text(m_comm.group(0)) if m_comm else ""
 
-        # Locate the exact <table> inside the card for Group A or Group B
-        tables = self.page.locator("table")
-        target_table: Optional[Locator] = None
-        for idx in range(tables.count()):
-            t = tables.nth(idx)
-            if not t.is_visible():
-                continue
-            txt = normalize_text(t.inner_text())
-            codes = [m.group(0).upper() for m in UNIT_CODE_IN_ROW_REGEX.finditer(txt)]
-            if not codes:
-                continue
-            is_group_b = any(c.startswith(("Đ-", "D-", "MT-")) for c in codes)
-            is_group_a = any(c.startswith(("CP-", "QH-")) for c in codes)
-            if group == PackagingGroup.HDND_UBND and is_group_a:
-                target_table = t
-                break
-            if group == PackagingGroup.DANG_MTTQ and is_group_b:
-                target_table = t
-                break
-
+        group_card, target_table = self._find_group_card_and_table(group)
         if target_table is None:
             raise AutomationError(
                 f"Không tìm thấy bảng danh sách đơn vị của {PACKAGING_GROUP_LABELS[group]} trên Hàng chờ phê duyệt.",
                 step=WorkflowStep.STEP_10_WEB_PACKAGE.value,
             )
+
+        self._expand_group_table_page_size(group_card)
+        group_card, target_table = self._find_group_card_and_table(group)
+        assert target_table is not None
 
         rows = target_table.locator("tbody tr")
         total_created = 0
@@ -1198,11 +1471,81 @@ class VTVLWebDriver:
             else:
                 unapproved.append(rtxt[:80])
 
+        # Cross-check with authoritative server KPI badges (prevents missing unapproved units on Page 2!)
+        kpi_app, kpi_created, kpi_pending = self._parse_group_card_kpi(group_card)
+        if kpi_created is not None and kpi_app is not None and kpi_created >= total_created:
+            if kpi_pending is not None and kpi_pending > 0 and approved >= total_created:
+                unapproved.append(f"(Còn {kpi_pending} đơn vị đang chờ xử lý theo KPI toàn nhóm)")
+            approved = min(approved, kpi_app) if kpi_created == total_created else kpi_app
+            total_created = kpi_created
+
         return approved, total_created, unapproved, commune_name
+
+    def _select_all_approved_checkboxes_in_group(self, group: PackagingGroup, step: str) -> int:
+        """Cách 2 on /hang-cho-phe-duyet: tick ALL approved child profile checkboxes inside `group`'s table."""
+        group_card, target_table = self._find_group_card_and_table(group)
+        if target_table is None:
+            raise AutomationError(
+                f"Không tìm thấy bảng {PACKAGING_GROUP_LABELS[group]} trên Hàng chờ phê duyệt để tick chọn hồ sơ con.",
+                step=step,
+            )
+
+        self._expand_group_table_page_size(group_card)
+        group_card, target_table = self._find_group_card_and_table(group)
+        assert target_table is not None
+
+        # 1. Tick header select-all checkbox if visible & enabled
+        hdr_cb = target_table.locator('thead input[type="checkbox"]').first
+        if hdr_cb.count() > 0:
+            try:
+                hdr_cb.scroll_into_view_if_needed()
+                if hdr_cb.is_visible() and not hdr_cb.is_disabled() and not hdr_cb.is_checked():
+                    hdr_cb.check(force=True)
+                    time.sleep(0.35)
+            except Exception:
+                try:
+                    hdr_cb.click(force=True)
+                    time.sleep(0.35)
+                except Exception:
+                    pass
+
+        # 2. Verify & individually tick every approved row's checkbox so none are missed
+        checked_total = 0
+        rows = target_table.locator("tbody tr")
+        for i in range(rows.count()):
+            r = rows.nth(i)
+            try:
+                if not r.is_visible():
+                    continue
+                rtxt = normalize_text(r.inner_text()).lower()
+                if "chưa tạo" in rtxt or "đã phê duyệt" not in rtxt:
+                    continue
+                cb = r.locator('input[type="checkbox"]').first
+                if cb.count() == 0 or not cb.is_visible() or cb.is_disabled():
+                    continue
+                cb.scroll_into_view_if_needed()
+                if not cb.is_checked():
+                    try:
+                        cb.check(force=True)
+                    except Exception:
+                        cb.click(force=True)
+                    time.sleep(0.12)
+                if cb.is_checked():
+                    checked_total += 1
+            except Exception:
+                continue
+
+        self.logger.info(
+            f"[Bước 10 · Cách 2] Đã tick chọn {checked_total} hồ sơ con đã phê duyệt trong bảng {PACKAGING_GROUP_LABELS[group]}."
+        )
+        return checked_total
 
     def step10_check_and_package(self, unit: UnitInput) -> Dict[str, Any]:
         """Step 10: Independently check the unit's group (Nhóm A or Nhóm B) on /hang-cho-phe-duyet.
-        Package ONLY when 100% of created unit profiles in THAT group are `Đã phê duyệt`.
+        Package ONLY when 100% of created unit profiles in THAT group are `Đã phê duyệt`:
+          - Cách 1: If a returned package exists at /tra-lai-phe-duyet -> 'Xem gói' -> 'Giao nộp lại cả gói'.
+          - Cách 2: Otherwise on /hang-cho-phe-duyet -> tick ALL approved child checkboxes in THAT group's
+                    table -> click THAT group card's 'Đóng gói & giao nộp' -> confirm!
         """
         step = WorkflowStep.STEP_10_WEB_PACKAGE.value
         self.ensure_logged_in(unit.secretary_creds, step=step)
@@ -1239,10 +1582,10 @@ class VTVLWebDriver:
                 "status_package": msg,
             }
 
-        # 100% of created units in THIS group are approved -> Go to /tra-lai-phe-duyet & 'Giao nộp lại cả gói'
+        # 100% of created units in THIS group are approved -> Try Cách 1 (/tra-lai-phe-duyet) first
         self.logger.info(
             f"[Bước 10] Đã đủ {approved_cnt}/{total_created} đơn vị cho {PACKAGING_GROUP_LABELS[group]}! "
-            f"Vào 'Gói hồ sơ bị trả lại' để đóng gói và gửi lên cấp trên..."
+            f"Kiểm tra 'Gói hồ sơ bị trả lại' (Cách 1), nếu không có sẽ đóng gói tại 'Hàng chờ phê duyệt' (Cách 2)..."
         )
         self._goto_route("/tra-lai-phe-duyet", step, wait_selector="table tbody tr")
 
@@ -1260,21 +1603,63 @@ class VTVLWebDriver:
                 'button:has-text("Đóng gói và giao nộp lại")',
                 'button:has-text("Đóng gói và gửi lên cấp trên")',
             ],
-            timeout_ms=6000,
+            timeout_ms=5000,
         )
+        used_method_2 = False
 
-        # If no returned package on /tra-lai-phe-duyet, package via /hang-cho-phe-duyet card's 'Đóng gói & giao nộp'
+        # Cách 2: No returned package on /tra-lai-phe-duyet -> go to /hang-cho-phe-duyet,
+        # tick ALL approved child checkboxes in THAT group's table, then click THAT card's 'Đóng gói & giao nộp'!
         if not pkg_btn or pkg_btn.is_disabled():
-            self._goto_route("/hang-cho-phe-duyet", step)
-            all_pkg_btns = self.page.locator('button:has-text("Đóng gói & giao nộp")')
-            idx = 0 if group == PackagingGroup.HDND_UBND else 1
-            if all_pkg_btns.count() > idx:
-                pkg_btn = all_pkg_btns.nth(idx)
-            elif all_pkg_btns.count() > 0:
-                pkg_btn = all_pkg_btns.first
+            used_method_2 = True
+            self._goto_route("/hang-cho-phe-duyet", step, wait_selector="table tbody tr")
+            checked_cnt = self._select_all_approved_checkboxes_in_group(group, step=step)
+
+            group_card, _ = self._find_group_card_and_table(group)
+            pkg_btn = None
+            if group_card is not None:
+                cand_card_btn = group_card.locator('button:has-text("Đóng gói & giao nộp")').first
+                if cand_card_btn.count() > 0:
+                    pkg_btn = cand_card_btn
+            if pkg_btn is None:
+                all_pkg_btns = self.page.locator('button:has-text("Đóng gói & giao nộp")')
+                idx = 0 if group == PackagingGroup.HDND_UBND else 1
+                if all_pkg_btns.count() > idx:
+                    pkg_btn = all_pkg_btns.nth(idx)
+                elif all_pkg_btns.count() > 0:
+                    pkg_btn = all_pkg_btns.first
+
+            if checked_cnt == 0 and (not pkg_btn or not pkg_btn.is_visible() or pkg_btn.is_disabled()):
+                # Check if THIS group's package was ALREADY packaged & sent to upper tier beforehand
+                card_low = normalize_text(group_card.inner_text()).lower() if group_card is not None else self._safe_body_text().lower()
+                if any(
+                    m in card_low
+                    for m in (
+                        "trạng thái: chờ phê duyệt",
+                        "trạng thái: đã phê duyệt",
+                        "đã giao nộp lại nguyên gói",
+                        "chờ cấp trên phê duyệt",
+                        "đã gửi lên cấp trên",
+                    )
+                ) and "bị trả lại" not in card_low:
+                    msg = f"Gói {PACKAGING_GROUP_LABELS[group]} ({approved_cnt}/{total_created}) đã được đóng gói & gửi lên cấp trên từ trước."
+                    self.logger.info(f"[Bước 10] {msg}")
+                    return {
+                        "packaged": True,
+                        "commune_name": commune_name,
+                        "packaging_group": group.value,
+                        "approved_count": approved_cnt,
+                        "total_count": total_created,
+                        "status_package": msg,
+                    }
+
+            if checked_cnt == 0:
+                raise AutomationError(
+                    f"Đã đủ {approved_cnt}/{total_created} đơn vị {PACKAGING_GROUP_LABELS[group]} nhưng không tick chọn được "
+                    f"checkbox hồ sơ con nào trên Hàng chờ phê duyệt (có thể gói đã nộp và đang chờ cấp trên duyệt).",
+                    step=step,
+                )
 
         if not pkg_btn or not pkg_btn.is_visible() or pkg_btn.is_disabled():
-            # Check if THIS group's package was ALREADY packaged & sent to cấp trên beforehand (e.g. manual packaging)
             body_pkg_low = self._safe_body_text().lower()
             if any(
                 m in body_pkg_low
@@ -1297,7 +1682,7 @@ class VTVLWebDriver:
                     "status_package": msg,
                 }
             raise AutomationError(
-                f"Đã đủ {approved_cnt}/{total_created} đơn vị nhưng nút Đóng gói/Giao nộp lại chưa khả dụng.",
+                f"Đã đủ {approved_cnt}/{total_created} đơn vị nhưng nút Đóng gói/Giao nộp chưa khả dụng.",
                 step=step,
             )
 
@@ -1308,18 +1693,44 @@ class VTVLWebDriver:
         pkg_btn.click()
         time.sleep(0.8)
 
-        exp_box = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=4000)
+        exp_box = self._find_first_visible(selector_list(self.selectors, "web", "common", "reason_textarea"), timeout_ms=3500)
         if exp_box:
             exp_box.fill(self.config.explanation_text)
             time.sleep(0.3)
 
         confirm_btn = self._find_modal_confirm_button(
-            ["Giao nộp lại cả gói", "Giao nộp lại", "Giao nộp gói", "Đóng gói", "Xác nhận", "Gửi"],
-            timeout_ms=10000,
+            [
+                "Đóng gói & giao nộp",
+                "Đóng gói và giao nộp",
+                "Giao nộp lại cả gói",
+                "Giao nộp lại",
+                "Giao nộp gói",
+                "Đóng gói",
+                "Xác nhận",
+                "Đồng ý",
+                "Gửi",
+            ],
+            timeout_ms=8000,
         )
-        if not confirm_btn:
-            raise AutomationError("Không tìm thấy nút xác nhận đóng gói/giao nộp trong hộp thoại.", step=step)
-        confirm_btn.click()
+        if confirm_btn is not None:
+            confirm_btn.click()
+        else:
+            # In Cách 2, clicking 'Đóng gói & giao nộp' may submit directly without a second confirm dialog
+            # — verify whether success/submitted status already appeared before raising an error!
+            self._wait_network_idle(6)
+            cur_low = self._safe_body_text().lower()
+            if not any(
+                m in cur_low
+                for m in (
+                    "đã đóng gói và giao nộp",
+                    "đóng gói thành công",
+                    "giao nộp thành công",
+                    "đã giao nộp gói",
+                    "trạng thái: chờ phê duyệt",
+                    "hủy giao nộp",
+                )
+            ):
+                raise AutomationError("Không tìm thấy nút xác nhận đóng gói/giao nộp trong hộp thoại.", step=step)
 
         deadline = time.monotonic() + self.config.action_timeout_sec
         sent_ok = False
@@ -1331,17 +1742,28 @@ class VTVLWebDriver:
                 for m in [
                     "đã giao nộp lại nguyên gói",
                     "đã đóng gói và giao nộp",
+                    "đóng gói thành công",
                     "đã giao nộp gói",
                     "đã giao nộp lại",
                     "giao nộp lại thành công",
+                    "giao nộp thành công",
                     "không có gói nào bị cấp trên trả lại",
                     "đang chờ cấp trên xử lý",
                     "chờ cấp trên phê duyệt",
                     "đã gửi lên cấp trên",
+                    "hủy giao nộp",
                 ]
             ):
                 sent_ok = True
                 break
+            # In Cách 2 on /hang-cho-phe-duyet, check if THAT group card switched to 'Chờ phê duyệt'
+            if used_method_2:
+                gc, _ = self._find_group_card_and_table(group)
+                if gc is not None:
+                    gc_low = normalize_text(gc.inner_text()).lower()
+                    if "trạng thái: chờ phê duyệt" in gc_low or "hủy giao nộp" in gc_low:
+                        sent_ok = True
+                        break
             time.sleep(0.8)
 
         if not sent_ok:
@@ -1350,7 +1772,8 @@ class VTVLWebDriver:
                 step=step,
             )
 
-        msg = f"Đã đóng gói & gửi lên cấp trên ({PACKAGING_GROUP_LABELS[group]}: {approved_cnt}/{total_created})"
+        method_tag = "Hàng chờ phê duyệt" if used_method_2 else "Gói bị trả lại"
+        msg = f"Đã đóng gói & gửi lên cấp trên ({PACKAGING_GROUP_LABELS[group]}: {approved_cnt}/{total_created}, qua {method_tag})"
         self.logger.info(f"[Bước 10] {msg}")
         return {
             "packaged": True,

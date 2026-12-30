@@ -73,7 +73,7 @@ from .updater import (
     is_newer_version,
     launch_self_update_and_exit_script,
 )
-from .validator import parse_credentials_line, validate_all_folders
+from .validator import parse_credentials_line, resolve_data_root, validate_all_folders
 from .web_driver import VTVLWebDriver
 from .workflow_engine import WorkflowEngine
 
@@ -99,7 +99,8 @@ class WorkerBridge(QObject):
     # v2.0.0 Mode 1 / Mode 3 signals
     account_table_refresh_signal = Signal()
     account_op_done_signal = Signal(bool, str)
-    match_done_signal = Signal(object, str)
+    match_done_signal = Signal(object, str, object, object, object)
+    mode3_batch_ready_signal = Signal(object, str, object)
     status_label_signal = Signal(str)
 
 
@@ -127,6 +128,7 @@ class MainWindow(QMainWindow):
         self.bridge.account_table_refresh_signal.connect(self._reload_account_excel_table)
         self.bridge.account_op_done_signal.connect(self._on_account_op_done)
         self.bridge.match_done_signal.connect(self._on_match_done)
+        self.bridge.mode3_batch_ready_signal.connect(self._on_mode3_batch_ready)
         self.bridge.status_label_signal.connect(self.lbl_stats_set_safe)
 
         self._validated_units: List[UnitInput] = []
@@ -547,8 +549,8 @@ class MainWindow(QMainWindow):
 
         self.ed_acc_excel = QLineEdit()
         self.ed_acc_excel.setPlaceholderText("Chọn file Excel danh sách tài khoản (.xlsx — hỗ trợ mẫu gọn mới & mẫu A:AA cũ)...")
-        btn_pick_acc = QPushButton("Chọn file...")
-        btn_pick_acc.clicked.connect(self._pick_account_excel)
+        self.btn_pick_acc = QPushButton("Chọn file...")
+        self.btn_pick_acc.clicked.connect(self._pick_account_excel)
         self.btn_create_tpl = QPushButton("+ Tạo Excel mẫu")
         self.btn_create_tpl.setStyleSheet(
             "QPushButton { background-color: #FCEBF2; color: #831843; font-weight: bold; border: 1px solid #F3C2D6; padding: 5px 10px; } "
@@ -559,7 +561,7 @@ class MainWindow(QMainWindow):
         btn_open_acc.clicked.connect(self._on_open_account_excel)
         acc_form.addRow(
             "File Excel tài khoản:",
-            self._hbox(self.ed_acc_excel, btn_pick_acc, self.btn_create_tpl, btn_open_acc),
+            self._hbox(self.ed_acc_excel, self.btn_pick_acc, self.btn_create_tpl, btn_open_acc),
         )
 
         self.ed_excel_src_dir = QLineEdit()
@@ -629,13 +631,13 @@ class MainWindow(QMainWindow):
         data_row.addWidget(QLabel("Thư mục DU_LIEU:"))
         self.ed_data_dir = QLineEdit()
         self.ed_data_dir.setPlaceholderText("Chọn thư mục chứa các thư mục con đơn vị...")
-        btn_data = QPushButton("Chọn...")
-        btn_data.clicked.connect(lambda: self._pick_dir(self.ed_data_dir, "Chọn thư mục DU_LIEU"))
+        self.btn_pick_data = QPushButton("Chọn...")
+        self.btn_pick_data.clicked.connect(lambda: self._pick_dir(self.ed_data_dir, "Chọn thư mục DU_LIEU"))
         btn_open_data = QPushButton("Mở")
         btn_open_data.setToolTip("Mở thư mục DU_LIEU trong Windows Explorer")
         btn_open_data.clicked.connect(self._on_open_data_dir)
         data_row.addWidget(self.ed_data_dir, 1)
-        data_row.addWidget(btn_data)
+        data_row.addWidget(self.btn_pick_data)
         data_row.addWidget(btn_open_data)
         cfg_outer.addWidget(self.data_dir_row_widget)
 
@@ -684,24 +686,19 @@ class MainWindow(QMainWindow):
         left_adv = QFormLayout()
         left_adv.setSpacing(6)
 
-        # Staging DU_LIEU folder (ONLY shown inside Advanced Settings when running from Excel / Mode 3!)
-        self.lbl_adv_data_dir = QLabel("Thư mục ghép tạm (DU_LIEU):")
+        # Dedicated staging folder for Excel / Mode 3 materialization (isolated from custom DU_LIEU!)
+        self.lbl_adv_data_dir = QLabel("Thư mục ghép tạm (DU_LIEU_GHEP):")
         self.ed_data_dir_adv = QLineEdit()
-        self.ed_data_dir_adv.setToolTip("Thư mục nội bộ nơi tool tự ghép các thư mục con từ Excel TK/MK + file kê khai.")
-        btn_data_adv = QPushButton("Chọn...")
-        btn_data_adv.clicked.connect(lambda: self._pick_dir(self.ed_data_dir, "Chọn thư mục ghép tạm DU_LIEU"))
+        self.ed_data_dir_adv.setToolTip(
+            "Thư mục ghép tạm riêng cho nguồn Excel TK/MK & Chế độ 3 Toàn trình "
+            "(tách biệt hoàn toàn với Thư mục DU_LIEU gốc để không bao giờ ghi trộn dữ liệu)."
+        )
+        self.btn_pick_data_adv = QPushButton("Chọn...")
+        self.btn_pick_data_adv.clicked.connect(lambda: self._pick_dir(self.ed_data_dir_adv, "Chọn thư mục ghép tạm DU_LIEU_GHEP"))
         btn_open_data_adv = QPushButton("Mở")
-        btn_open_data_adv.clicked.connect(self._on_open_data_dir)
-        self.adv_data_dir_row = self._hbox(self.ed_data_dir_adv, btn_data_adv, btn_open_data_adv)
+        btn_open_data_adv.clicked.connect(self._on_open_staging_dir)
+        self.adv_data_dir_row = self._hbox(self.ed_data_dir_adv, self.btn_pick_data_adv, btn_open_data_adv)
         left_adv.addRow(self.lbl_adv_data_dir, self.adv_data_dir_row)
-
-        # Keep ed_data_dir <-> ed_data_dir_adv strictly synchronized 2-way
-        self.ed_data_dir.textChanged.connect(
-            lambda txt: self.ed_data_dir_adv.setText(txt) if self.ed_data_dir_adv.text() != txt else None
-        )
-        self.ed_data_dir_adv.textChanged.connect(
-            lambda txt: self.ed_data_dir.setText(txt) if self.ed_data_dir.text() != txt else None
-        )
 
         self.ed_report_dir = QLineEdit()
         btn_rep = QPushButton("Chọn...")
@@ -1036,6 +1033,23 @@ class MainWindow(QMainWindow):
         path.mkdir(parents=True, exist_ok=True)
         os.startfile(str(path))
 
+    def _on_open_staging_dir(self) -> None:
+        path = Path(self.ed_data_dir_adv.text().strip() or str(get_app_base_dir() / "DU_LIEU_GHEP"))
+        path.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(path))
+
+    def _uses_excel_staging(self) -> bool:
+        return (
+            self._current_mode == AppMode.FULL_PIPELINE
+            or (self._current_mode == AppMode.DATA_ENTRY and self._data_entry_source == "EXCEL")
+        )
+
+    def _active_queue_data_dir(self, cfg: Optional[RunConfig] = None) -> str:
+        c = cfg or self.config
+        if self._uses_excel_staging():
+            return (c.excel_staging_dir or str(get_app_base_dir() / "DU_LIEU_GHEP")).strip()
+        return (c.data_root_dir or str(get_app_base_dir() / "DU_LIEU")).strip()
+
     def _on_open_log_file(self) -> None:
         rep_dir = Path(self.ed_report_dir.text().strip() or str(get_app_base_dir() / "BAO_CAO"))
         log_file = rep_dir / "nhat_ky_chay.log"
@@ -1130,7 +1144,8 @@ class MainWindow(QMainWindow):
         fn = fn_item.text().strip() if fn_item else ""
         if not fn:
             return
-        folder = Path(self.ed_data_dir.text().strip() or str(get_app_base_dir() / "DU_LIEU")) / fn
+        base_str = self._validated_data_root or self._active_queue_data_dir()
+        folder = resolve_data_root(base_str) / fn
         if folder.exists():
             os.startfile(str(folder))
 
@@ -1149,12 +1164,12 @@ class MainWindow(QMainWindow):
                 if is_3:
                     self.lbl_guide.setText(
                         "<b>Chế độ 2 (Nhập liệu · Từ Excel TK/MK) · 3 cấp:</b> Chọn File Excel TK/MK + Thư mục file kê khai + "
-                        "điền 1 dòng <b>TK Bí thư Cấp trên (TK | MK)</b> → Bấm <b>① Ghép &amp; Kiểm tra hàng đợi</b> (không đổi MK) → <b>② Bắt đầu / Tiếp tục</b>."
+                        "điền 1 dòng <b>TK Bí thư Cấp trên (TK | MK)</b> → Bấm <b>① Ghép &amp; Kiểm tra</b> (không đổi MK) → <b>▶ ② Bắt đầu / Tiếp tục</b>."
                     )
                 else:
                     self.lbl_guide.setText(
                         "<b>Chế độ 2 (Nhập liệu · Từ Excel TK/MK) · 2 cấp:</b> Chọn File Excel TK/MK + Thư mục file kê khai lộn xộn → "
-                        "Bấm <b>① Ghép &amp; Kiểm tra hàng đợi</b> (tự ghép vào DU_LIEU, không đổi MK) → <b>② Bắt đầu / Tiếp tục</b>."
+                        "Bấm <b>① Ghép &amp; Kiểm tra</b> (tự ghép vào thư mục tạm, không đổi MK) → <b>▶ ② Bắt đầu / Tiếp tục</b>."
                     )
             elif is_3:
                 self.lbl_guide.setText(
@@ -1320,7 +1335,7 @@ class MainWindow(QMainWindow):
                 if is_m2:
                     if self._data_entry_source == "EXCEL":
                         self.lbl_stats.setText(
-                            "Chế độ 2 (Nhập liệu · Từ Excel TK/MK): Chọn File Excel TK + Thư mục file kê khai rồi bấm '① Ghép & Kiểm tra hàng đợi'."
+                            "Chế độ 2 (Nhập liệu · Từ Excel TK/MK): Chọn File Excel TK + Thư mục file kê khai rồi bấm '① Ghép & Kiểm tra'."
                         )
                     else:
                         self.lbl_stats.setText("Chế độ 2 (Nhập liệu): Bấm '① Kiểm tra hàng đợi' để bắt đầu.")
@@ -1343,23 +1358,25 @@ class MainWindow(QMainWindow):
         self._collect_config()
 
         src_lbl = (
-            "Excel TK/MK + Thư mục file kê khai (tự ghép vào DU_LIEU, không đổi MK)"
+            "Excel TK/MK + Thư mục file kê khai (tự ghép vào thư mục tạm, không đổi MK)"
             if src_clean == "EXCEL"
             else "Thư mục DU_LIEU chuẩn"
         )
         if emit_log and changed:
             self.bridge.log_signal.emit("INFO", f"[Cấu hình] Nguồn đầu vào Chế độ 2: {src_lbl}.")
+        if changed:
+            self._queue_manager = None
         if changed and (self._validated_units or self._preview_issues):
             self._validated_units.clear()
             self._preview_issues.clear()
             self._excluded_folders.clear()
             self._update_queue_selection_buttons()
-            btn_name = "① Ghép & Kiểm tra hàng đợi" if src_clean == "EXCEL" else "① Kiểm tra hàng đợi"
+            btn_name = "① Ghép & Kiểm tra" if src_clean == "EXCEL" else "① Kiểm tra hàng đợi"
             self.lbl_stats.setText(f"Đã đổi nguồn sang {src_lbl}. Bấm '{btn_name}' để nạp lại hàng đợi.")
         elif self._current_mode == AppMode.DATA_ENTRY and not self._validated_units:
             if src_clean == "EXCEL":
                 self.lbl_stats.setText(
-                    "Chế độ 2 (Nhập liệu · Từ Excel TK/MK): Chọn File Excel TK + Thư mục file kê khai rồi bấm '① Ghép & Kiểm tra hàng đợi'."
+                    "Chế độ 2 (Nhập liệu · Từ Excel TK/MK): Chọn File Excel TK + Thư mục file kê khai rồi bấm '① Ghép & Kiểm tra'."
                 )
             else:
                 self.lbl_stats.setText("Chế độ 2 (Nhập liệu): Bấm '① Kiểm tra hàng đợi' để bắt đầu.")
@@ -1385,6 +1402,8 @@ class MainWindow(QMainWindow):
         )
         if emit_log and changed:
             self.bridge.log_signal.emit("INFO", f"[Cấu hình] Đã chuyển sang chế độ: {mode_txt}.")
+        if changed:
+            self._queue_manager = None
         if self._current_mode == AppMode.ACCOUNT_SETUP:
             self._reload_account_excel_table()
         elif changed and self._validated_units:
@@ -1393,7 +1412,7 @@ class MainWindow(QMainWindow):
             self._preview_issues.clear()
             self._update_queue_selection_buttons()
             btn_name = (
-                "① Ghép & Kiểm tra hàng đợi"
+                "① Ghép & Kiểm tra"
                 if (self._current_mode == AppMode.DATA_ENTRY and self._data_entry_source == "EXCEL")
                 else "① Kiểm tra hàng đợi"
             )
@@ -1472,6 +1491,7 @@ class MainWindow(QMainWindow):
     def _load_config_into_ui(self) -> None:
         base_dir = get_app_base_dir()
         self.ed_data_dir.setText(self.config.data_root_dir or str(base_dir / "DU_LIEU"))
+        self.ed_data_dir_adv.setText(self.config.excel_staging_dir or str(base_dir / "DU_LIEU_GHEP"))
         self.ed_report_dir.setText(self.config.report_root_dir or str(base_dir / "BAO_CAO"))
         self.ed_desktop_exe.setText(self.config.desktop_exe_path)
         self.ed_web_url.setText(self.config.web_url)
@@ -1531,6 +1551,7 @@ class MainWindow(QMainWindow):
             upper_secretary_line=self.ed_upper_secretary.text().strip(),
             app_mode=self._current_mode.value,
             data_entry_input_source=self._data_entry_source,
+            excel_staging_dir=self.ed_data_dir_adv.text().strip() or str(get_app_base_dir() / "DU_LIEU_GHEP"),
             account_excel_path=self.ed_acc_excel.text().strip(),
             excel_source_dir=self.ed_excel_src_dir.text().strip(),
             filter_ward=self.ed_filter_ward.text().strip(),
@@ -1546,17 +1567,38 @@ class MainWindow(QMainWindow):
     def _append_log(self, level: str, message: str) -> None:
         self.log_box.appendPlainText(message)
 
-    def _init_managers(self) -> None:
+    def _init_managers(self, data_root_override: Optional[str] = None) -> None:
         cfg = self._collect_config()
+        active_data_root = (data_root_override or self._active_queue_data_dir(cfg)).strip()
         self._report_manager = ReportManager(cfg.report_root_dir)
         self._state_manager = StateManager(self._report_manager.state_file)
         self._queue_manager = QueueManager(
-            cfg.data_root_dir,
+            active_data_root,
             cfg.period_label,
             self._state_manager,
             stability_seconds=cfg.folder_stability_sec,
             hierarchy_levels=cfg.hierarchy_levels,
         )
+
+    def _validate_upper_secretary_if_3tier(self, cfg: RunConfig) -> bool:
+        """Validate 3-tier Upper Secretary credential line upfront BEFORE starting long workflows."""
+        if cfg.hierarchy_levels != 3:
+            return True
+        raw_up = (cfg.upper_secretary_line or "").strip()
+        if not raw_up:
+            QMessageBox.warning(
+                self,
+                "Thiếu TK Bí thư Cấp trên (3 cấp)",
+                "Bạn đang chọn loại '3 cấp (2 Bí thư)'. Vui lòng điền 1 dòng 'TK_bi_thu_cap_tren | MatKhau' "
+                "vào ô TK Bí thư Cấp trên trước khi chạy.",
+            )
+            return False
+        try:
+            parse_credentials_line(raw_up, "TK Bí thư Cấp trên (3 cấp)")
+        except Exception as exc:
+            QMessageBox.warning(self, "Sai định dạng TK Bí thư Cấp trên", str(exc))
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # MODE 1: Account Excel Preview, Temp Pwd + Password Change, Utilities
@@ -1804,15 +1846,18 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
-        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+        if not self._validate_upper_secretary_if_3tier(cfg):
+            return
+        staging_dir = (cfg.excel_staging_dir or str(get_app_base_dir() / "DU_LIEU_GHEP")).strip()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != staging_dir:
             self._validated_units = []
             self._excluded_folders.clear()
-        self._init_managers()
-        assert self._report_manager is not None
+        self._init_managers(data_root_override=staging_dir)
+        assert self._report_manager is not None and self._state_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
         self._set_controls_running(True)
-        self.lbl_stats.setText("Đang đối soát Mã hồ sơ và ghép file Excel kê khai vào DU_LIEU...")
+        self.lbl_stats.setText("Đang đối soát Mã hồ sơ và ghép file Excel kê khai vào thư mục ghép tạm...")
 
         def _worker():
             try:
@@ -1823,24 +1868,50 @@ class MainWindow(QMainWindow):
                     filter_ward=cfg.filter_ward,
                     logger=logger,
                 )
+                batch_valid: List[UnitInput] = []
+                batch_issues: list = []
+                other_folders: set = set()
                 if report.matched:
-                    materialize_du_lieu(
+                    materialized = materialize_du_lieu(
                         report,
-                        cfg.data_root_dir,
+                        staging_dir,
                         logger=logger,
                         hierarchy_levels=cfg.hierarchy_levels,
                         upper_secretary_line=cfg.upper_secretary_line,
                     )
+                    matched_names = {p.name for p in materialized}
+                    all_valid, all_issues = validate_all_folders(
+                        staging_dir,
+                        expected_period=cfg.period_label,
+                        hierarchy_levels=cfg.hierarchy_levels,
+                    )
+                    batch_valid = [u for u in all_valid if u.folder_name in matched_names]
+                    batch_issues = [i for i in all_issues if i.folder_name in matched_names]
+                    du_root = Path(staging_dir)
+                    other_folders = {
+                        p.name for p in du_root.iterdir()
+                        if p.is_dir() and p.name not in matched_names
+                    } if du_root.exists() else set()
+                    for u in batch_valid:
+                        self._state_manager.ensure_unit(u)
+
                 report_xlsx = Path(cfg.report_root_dir) / "doi_soat_ghep_file.xlsx"
                 export_match_report_xlsx(report, report_xlsx)
-                self.bridge.match_done_signal.emit(report, str(report_xlsx))
+                self.bridge.match_done_signal.emit(report, str(report_xlsx), batch_valid, batch_issues, other_folders)
             except Exception as exc:
                 logger.exception("Lỗi ghép đối soát Excel: %s", exc)
-                self.bridge.match_done_signal.emit(None, str(exc))
+                self.bridge.match_done_signal.emit(None, str(exc), [], [], set())
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_match_done(self, report: Optional[MatchReport], info: str) -> None:
+    def _on_match_done(
+        self,
+        report: Optional[MatchReport],
+        info: str,
+        batch_valid: List[UnitInput],
+        batch_issues: list,
+        other_folders: set,
+    ) -> None:
         self._set_controls_running(False)
         if report is None:
             QMessageBox.critical(self, "Lỗi ghép đối soát Excel", info)
@@ -1862,10 +1933,29 @@ class MainWindow(QMainWindow):
             details.append(
                 f"\n• File Excel dư ({len(report.extra_excel)}) / Không có mã trong tên file ({len(report.no_code_excel)})"
             )
+        if batch_issues:
+            details.append(
+                f"\n• Lỗi kiểm tra Excel ({len(batch_issues)}): "
+                + "; ".join(f"[{i.folder_name}] {i.message}" for i in batch_issues[:4])
+            )
 
-        QMessageBox.information(self, "Kết quả ghép & đối soát Excel → DU_LIEU", "\n".join(details))
         if self._current_mode in (AppMode.DATA_ENTRY, AppMode.FULL_PIPELINE) and report.matched:
-            self._on_preview_queue()
+            staging_dir = (self.ed_data_dir_adv.text().strip() or str(get_app_base_dir() / "DU_LIEU_GHEP"))
+            self._validated_units = list(batch_valid or [])
+            self._validated_data_root = staging_dir
+            self._preview_issues = list(batch_issues or [])
+            self._excluded_folders = set(other_folders or set())
+            self._configure_queue_table_headers()
+            self._render_preview_table(self._validated_units, self._preview_issues)
+            self._update_queue_selection_buttons()
+
+        QMessageBox.information(self, "Kết quả ghép & đối soát Excel", "\n".join(details))
+
+    def _on_mode3_batch_ready(self, batch_units: List[UnitInput], staging_dir: str, other_folders: set) -> None:
+        self._validated_units = list(batch_units or [])
+        self._validated_data_root = staging_dir
+        self._excluded_folders = set(other_folders or set())
+        self._refresh_table_from_state()
 
     # ------------------------------------------------------------------
     # MODE 3: Toàn trình (Pha 1 -> Pha 2 -> Ghép -> Pha 3 Nhập liệu)
@@ -1886,10 +1976,13 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
-        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+        if not self._validate_upper_secretary_if_3tier(cfg):
+            return
+        staging_dir = (cfg.excel_staging_dir or str(get_app_base_dir() / "DU_LIEU_GHEP")).strip()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != staging_dir:
             self._validated_units = []
             self._excluded_folders.clear()
-        self._init_managers()
+        self._init_managers(data_root_override=staging_dir)
         assert self._report_manager and self._state_manager and self._queue_manager
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
@@ -1945,8 +2038,8 @@ class MainWindow(QMainWindow):
                     )
                     return
 
-                # ---- PHASE 2.5: Match unordered Excels & materialize DU_LIEU (PA1) ----
-                self.bridge.status_label_signal.emit("Toàn trình: Đang đối soát & ghép file Excel kê khai vào DU_LIEU...")
+                # ---- PHASE 2.5: Match unordered Excels & materialize dedicated DU_LIEU_GHEP (PA1) ----
+                self.bridge.status_label_signal.emit("Toàn trình: Đang đối soát & ghép file Excel kê khai vào thư mục tạm...")
                 report = reconcile_accounts_with_excels(
                     account_excel_path=excel_path,
                     excel_source_dir=src_dir,
@@ -1968,40 +2061,46 @@ class MainWindow(QMainWindow):
 
                 materialized_folders = materialize_du_lieu(
                     report,
-                    cfg.data_root_dir,
+                    staging_dir,
                     logger=logger,
                     hierarchy_levels=cfg.hierarchy_levels,
                     upper_secretary_line=cfg.upper_secretary_line,
                 )
                 matched_folder_names = {p.name for p in materialized_folders}
 
-                # ---- PHASE 3: Validate & run VTVL declaration workflow sequentially ----
+                # ---- PHASE 3: Validate & run VTVL declaration workflow sequentially (ONLY this batch!) ----
                 self.bridge.status_label_signal.emit(
                     f"Toàn trình — Pha 3: Đang chạy Nhập liệu tuần tự cho {len(materialized_folders)} đơn vị khớp..."
                 )
                 all_valid, val_issues = validate_all_folders(
-                    cfg.data_root_dir,
+                    staging_dir,
                     expected_period=cfg.period_label,
                     hierarchy_levels=cfg.hierarchy_levels,
                 )
-                # Filter to the folders materialized in this batch (while keeping dynamic new folders watched!)
                 batch_units = [u for u in all_valid if u.folder_name in matched_folder_names]
+                batch_issues = [i for i in val_issues if i.folder_name in matched_folder_names]
                 if not batch_units:
-                    issue_txt = "; ".join(f"[{i.folder_name}] {i.message}" for i in val_issues[:5])
+                    issue_txt = "; ".join(f"[{i.folder_name}] {i.message}" for i in batch_issues[:5])
                     self.bridge.finished_signal.emit(
                         False,
                         f"Các thư mục ghép ra chưa đạt kiểm tra đầu vào: {issue_txt}",
                     )
                     return
 
+                du_root = Path(staging_dir)
+                other_folders = {
+                    p.name for p in du_root.iterdir()
+                    if p.is_dir() and p.name not in matched_folder_names
+                } if du_root.exists() else set()
+
                 for u in batch_units:
                     self._state_manager.ensure_unit(u)
-                self._validated_units = batch_units
-                self.bridge.queue_signal.emit()
+                self.bridge.mode3_batch_ready_signal.emit(batch_units, staging_dir, other_folders)
 
                 ok_p3 = self._engine.run_all(
                     prevalidated_units=batch_units,
-                    auto_watch_new_folders=True,
+                    auto_watch_new_folders=False,
+                    excluded_folders=other_folders,
                 )
                 summary_msg = (
                     f"Hoàn tất Toàn trình!\n"
@@ -2079,30 +2178,18 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
-        if cfg.hierarchy_levels == 3:
-            raw_up = (cfg.upper_secretary_line or "").strip()
-            if not raw_up:
-                QMessageBox.warning(
-                    self,
-                    "Thiếu TK Bí thư Cấp trên (3 cấp)",
-                    "Bạn đang chọn loại '3 cấp (2 Bí thư)'. Vui lòng điền 1 dòng 'TK_bi_thu_cap_tren | MatKhau' "
-                    "vào ô TK Bí thư Cấp trên trước khi ghép hàng đợi.",
-                )
-                return
-            try:
-                parse_credentials_line(raw_up, "TK Bí thư Cấp trên (3 cấp)")
-            except Exception as exc:
-                QMessageBox.warning(self, "Sai định dạng TK Bí thư Cấp trên", str(exc))
-                return
+        if not self._validate_upper_secretary_if_3tier(cfg):
+            return
 
-        self._init_managers()
+        staging_dir = (cfg.excel_staging_dir or str(get_app_base_dir() / "DU_LIEU_GHEP")).strip()
+        self._init_managers(data_root_override=staging_dir)
         assert self._report_manager is not None and self._state_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
         self._excluded_folders.clear()
         self._set_controls_running(True)
         self.btn_stop.setEnabled(False)
-        self.lbl_stats.setText("Đang đối soát Excel TK/MK với thư mục kê khai & ghép hàng đợi vào DU_LIEU...")
+        self.lbl_stats.setText("Đang đối soát Excel TK/MK với thư mục kê khai & ghép hàng đợi vào thư mục tạm...")
 
         def _worker():
             try:
@@ -2130,7 +2217,7 @@ class MainWindow(QMainWindow):
 
                 materialized = materialize_du_lieu(
                     report,
-                    cfg.data_root_dir,
+                    staging_dir,
                     logger=logger,
                     hierarchy_levels=cfg.hierarchy_levels,
                     upper_secretary_line=cfg.upper_secretary_line,
@@ -2138,15 +2225,15 @@ class MainWindow(QMainWindow):
                 matched_names = {p.name for p in materialized}
 
                 all_valid, all_issues = validate_all_folders(
-                    cfg.data_root_dir,
+                    staging_dir,
                     expected_period=cfg.period_label,
                     hierarchy_levels=cfg.hierarchy_levels,
                 )
                 batch_valid = [u for u in all_valid if u.folder_name in matched_names]
                 batch_issues = [i for i in all_issues if i.folder_name in matched_names]
 
-                # Exclude any unrelated pre-existing folders inside DU_LIEU so only this Excel batch runs
-                du_root = Path(cfg.data_root_dir)
+                # Exclude any unrelated pre-existing folders inside DU_LIEU_GHEP so only this Excel batch runs
+                du_root = Path(staging_dir)
                 other_folders = {
                     p.name for p in du_root.iterdir()
                     if p.is_dir() and p.name not in matched_names
@@ -2181,7 +2268,7 @@ class MainWindow(QMainWindow):
 
         self._last_match_report = report
         self._validated_units = valid_units
-        self._validated_data_root = self.ed_data_dir.text().strip()
+        self._validated_data_root = self.ed_data_dir_adv.text().strip() or str(get_app_base_dir() / "DU_LIEU_GHEP")
         self._preview_issues = issues
         self._excluded_folders = set(excluded_others or set())
 
@@ -2271,7 +2358,7 @@ class MainWindow(QMainWindow):
                     self,
                     "Có thư mục lỗi đầu vào — Vẫn có thể chạy các đơn vị hợp lệ",
                     f"Phát hiện {len(issues)} thư mục lỗi (sẽ được bỏ qua) và {len(valid_units)} đơn vị hợp lệ sẵn sàng chạy:\n\n"
-                    f"{detail_lines}\n\nBạn có thể bấm '2. Bắt đầu / Tiếp tục chạy' để xử lý {len(valid_units)} đơn vị hợp lệ.",
+                    f"{detail_lines}\n\nBạn có thể bấm '▶ ② Bắt đầu / Tiếp tục' để xử lý {len(valid_units)} đơn vị hợp lệ.",
                 )
             else:
                 self.btn_start.setEnabled(False)
@@ -2437,10 +2524,11 @@ class MainWindow(QMainWindow):
         if self._is_busy:
             return
         cfg = self._collect_config()
-        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+        active_root = self._active_queue_data_dir(cfg)
+        if self._validated_units and self._validated_data_root and self._validated_data_root != active_root:
             self._validated_units = []
             self._excluded_folders.clear()
-        self._init_managers()
+        self._init_managers(data_root_override=active_root)
         assert self._report_manager and self._state_manager and self._queue_manager
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
@@ -2518,10 +2606,11 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
-        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+        active_root = self._active_queue_data_dir(cfg)
+        if self._validated_units and self._validated_data_root and self._validated_data_root != active_root:
             self._validated_units = []
             self._excluded_folders.clear()
-        self._init_managers()
+        self._init_managers(data_root_override=active_root)
         assert self._report_manager and self._state_manager and self._queue_manager
 
         if cfg.hierarchy_levels == 3:
@@ -2743,6 +2832,11 @@ class MainWindow(QMainWindow):
         self.btn_src_folder.setEnabled(en)
         self.btn_src_excel.setEnabled(en)
         self.ed_upper_secretary.setEnabled(en)
+        self.btn_pick_acc.setEnabled(en)
+        self.btn_create_tpl.setEnabled(en)
+        self.btn_pick_excel_src.setEnabled(en)
+        self.btn_pick_data.setEnabled(en)
+        self.btn_pick_data_adv.setEnabled(en)
         self.btn_m1_reload.setEnabled(en)
         self.btn_m1_run.setEnabled(en)
         self.btn_m1_resolve.setEnabled(en)

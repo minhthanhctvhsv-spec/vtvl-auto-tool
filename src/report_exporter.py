@@ -182,7 +182,10 @@ class ReportManager:
                     cell.fill = row_fill
 
         tmp_file = self.excel_file.with_suffix(".tmp.xlsx")
-        wb.save(tmp_file)
+        try:
+            wb.save(tmp_file)
+        finally:
+            wb.close()
         try:
             os.replace(tmp_file, self.excel_file)
             return self.excel_file

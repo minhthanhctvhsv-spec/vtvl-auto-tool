@@ -22,6 +22,7 @@
   "upper_secretary_line": "",
   "app_mode": "FULL_PIPELINE",
   "data_entry_input_source": "FOLDER",
+  "excel_staging_dir": "",
   "account_excel_path": "",
   "account_sheet_name": "",
   "excel_source_dir": "",

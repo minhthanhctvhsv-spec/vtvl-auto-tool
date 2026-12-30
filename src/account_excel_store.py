@@ -783,6 +783,33 @@ class AccountExcelStore:
         resolved_sheet, rows = self.load_rows(sheet_name)
         targets: List[TempPwdTarget] = []
 
+        def _web_status_applies_to(row: AccountRow, acct_type: str) -> bool:
+            """Check whether a shared Web_Status failure/skip specifically belongs to `acct_type`.
+            Prevents an earlier /to-chuc lookup or a pheduyet-only error from silently blocking
+            kekhai temp-password retrieval (and vice versa).
+            """
+            st = (row.web_status or "").upper()
+            if not st:
+                return False
+            if st.startswith("ORG_CODE_") or st.startswith("ACCOUNT_"):
+                return False
+            note_low = (row.web_note or "").lower()
+            other_tag = "[pheduyet]" if acct_type == "kekhai" else "[kekhai]"
+            my_tag = f"[{acct_type}]"
+            if other_tag in note_low and my_tag not in note_low:
+                return False
+            # Also check explicit username mention in web_note when available
+            other_u = (row.pheduyet_username if acct_type == "kekhai" else row.kekhai_username).strip().casefold()
+            my_u = (row.kekhai_username if acct_type == "kekhai" else row.pheduyet_username).strip().casefold()
+            if other_u and other_u in note_low and (not my_u or my_u not in note_low):
+                return False
+            # If the OTHER account has no password yet and we are checking kekhai, don't let an unattributed
+            # generic NOT_FOUND/SKIPPED_INACTIVE on a shared row block kekhai if pheduyet also failed without tag
+            if acct_type == "kekhai" and my_tag not in note_low and (not my_u or my_u not in note_low):
+                if row.pheduyet_username and not row.pheduyet_password and row.bt_bot_status not in DONE_PASSWORD_STATUSES:
+                    return False
+            return True
+
         # 1. Secretary (pheduyet) accounts — deduplicated across all rows sharing the same username
         if use_secretary:
             bt_groups: Dict[str, List[AccountRow]] = {}
@@ -801,12 +828,16 @@ class AccountExcelStore:
                 if not force_reset_existing_pwd and any(r.pheduyet_password for r in group):
                     continue
                 if retry_failed:
-                    if not any(r.web_status in RETRYABLE_TEMP_STATUSES or r.bt_bot_status in RETRYABLE_PASSWORD_STATUSES for r in group):
+                    if not any(
+                        (_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES)
+                        or r.bt_bot_status in RETRYABLE_PASSWORD_STATUSES
+                        for r in group
+                    ):
                         continue
                 else:
-                    if all(r.web_status in SKIP_TEMP_STATUSES for r in group):
+                    if all(_web_status_applies_to(r, "pheduyet") and r.web_status in SKIP_TEMP_STATUSES for r in group):
                         continue
-                    if all(r.web_status in RETRYABLE_TEMP_STATUSES for r in group) and any(r.web_status for r in group):
+                    if all(_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
                         continue
                 first = group[0]
                 targets.append(
@@ -835,12 +866,16 @@ class AccountExcelStore:
             if not force_reset_existing_pwd and any(r.kekhai_password for r in group):
                 continue
             if retry_failed:
-                if not any(r.web_status in RETRYABLE_TEMP_STATUSES or r.bot_status in RETRYABLE_PASSWORD_STATUSES for r in group):
+                if not any(
+                    (_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES)
+                    or r.bot_status in RETRYABLE_PASSWORD_STATUSES
+                    for r in group
+                ):
                     continue
             else:
-                if all(r.web_status in SKIP_TEMP_STATUSES for r in group):
+                if all(_web_status_applies_to(r, "kekhai") and r.web_status in SKIP_TEMP_STATUSES for r in group):
                     continue
-                if all(r.web_status in RETRYABLE_TEMP_STATUSES for r in group) and any(r.web_status for r in group):
+                if all(_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
                     continue
             first = group[0]
             targets.append(

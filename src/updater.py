@@ -20,6 +20,7 @@ USER_AGENT = f"VTVL-Auto-Tool/{APP_VERSION}"
 # Folders/files NEVER overwritten when applying an update
 PRESERVED_NAMES = {
     "DU_LIEU",
+    "DU_LIEU_GHEP",
     "BAO_CAO",
     "config.json",
     "selectors_override.json",
@@ -265,26 +266,28 @@ def build_windows_updater_script(
     ]
 
     if is_frozen:
+        # Avoid parenthesized `if (...)` around paths so folder names containing ')' (e.g. 'VTVL (1)') NEVER break cmd.exe!
         lines.extend([
-            f'if exist "{payload_root / "_internal"}" (',
-            f'  robocopy "{payload_root / "_internal"}" "{app_dir / "_internal"}" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS >nul',
-            "  if errorlevel 8 goto COPY_FAILED",
-            ")",
+            f'if not exist "{payload_root / "_internal"}" goto SKIP_INTERNAL',
+            f'robocopy "{payload_root / "_internal"}" "{app_dir / "_internal"}" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS >nul',
+            "if errorlevel 8 goto COPY_FAILED",
+            ":SKIP_INTERNAL",
             f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS '
-            "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git _internal "
+            "/XD DU_LIEU DU_LIEU_GHEP BAO_CAO .chrome-debug-profile .venv .git _internal "
             "/XF config.json selectors_override.json >nul",
             "if errorlevel 8 goto COPY_FAILED",
         ])
     else:
         lines.extend([
             f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS '
-            "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git __pycache__ "
+            "/XD DU_LIEU DU_LIEU_GHEP BAO_CAO .chrome-debug-profile .venv .git __pycache__ "
             "/XF config.json selectors_override.json >nul",
             "if errorlevel 8 goto COPY_FAILED",
         ])
 
     if cleanup_dir is not None:
         lines.append(f'rmdir /S /Q "{cleanup_dir.resolve()}" >nul 2>nul')
+        lines.append(f'del /F /Q "{cleanup_dir.resolve().parent / "*.zip"}" >nul 2>nul')
 
     launch_line = (
         f'start "" /D "{app_dir}" "{relaunch_exe}" {relaunch_args}'.rstrip()

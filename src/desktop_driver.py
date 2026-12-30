@@ -1620,45 +1620,76 @@ class VTVLDesktopDriver:
     # ------------------------------------------------------------------
     # STEP 6: Import Excel & commit into profile (live-verified v1.2.39 labels)
     # ------------------------------------------------------------------
-    def _find_open_file_dialog(self, timeout_sec: float = 12.0) -> Optional[Any]:
-        """Find Windows File Open dialog (#32770) — searches BOTH child dialogs of vtvl-desktop.exe
-        (Tauri/WebView2 spawns '#32770' as a child window!) AND top-level desktop windows.
+    def _is_file_open_dialog_window(self, w: Any, desktop_pids: set[int]) -> bool:
+        """Strictly verify that `w` is a Windows Open File dialog (#32770) belonging to vtvl-desktop.exe
+        (or containing Win32 file-name input aid='1148'), NEVER an unrelated Chrome/Explorer/Office window!
         """
+        try:
+            cls = w.class_name() or ""
+            if cls != "#32770":
+                return False
+            pid = 0
+            try:
+                pid = int(w.process_id())
+            except Exception:
+                pid = 0
+            if desktop_pids and pid in desktop_pids:
+                return True
+            t = (w.window_text() or "").strip().lower()
+            if not any(k in t for k in ("open", "mở", "chọn tệp", "chọn file", "select file")):
+                return False
+            # Confirm it actually has the standard Win32 File Name edit box (aid == "1148")
+            for d in w.descendants(control_type="Edit"):
+                try:
+                    if getattr(d.element_info, "automation_id", "") == "1148":
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            return False
+        return False
+
+    def _find_open_file_dialog(self, timeout_sec: float = 12.0, launch_if_closed: bool = False) -> Optional[Any]:
+        """Find Windows File Open dialog (#32770) owned by vtvl-desktop.exe.
+        NEVER launches vtvl-desktop.exe when `launch_if_closed=False` (safe for error cleanup!).
+        """
+        desktop_pids = set(self._find_desktop_pids())
+        if not launch_if_closed and not self._is_win_alive(self._win) and not desktop_pids:
+            return None
+
         deadline = time.monotonic() + timeout_sec
         desk = self._get_desktop()
         while time.monotonic() <= deadline:
+            desktop_pids = set(self._find_desktop_pids())
             # 1. Child modal dialogs of vtvl-desktop.exe (primary in Tauri/WebView2!)
             try:
-                win = self.ensure_app_connected()
-                for ch in win.children():
-                    try:
-                        cls = ch.class_name() or ""
-                        t = (ch.window_text() or "").lower()
-                        if cls == "#32770" or any(k in t for k in ["open", "mở", "chọn tệp", "chọn file"]):
-                            return ch
-                    except Exception:
-                        continue
+                win = self.ensure_app_connected() if launch_if_closed else (self._win if self._is_win_alive(self._win) else None)
+                if win is not None:
+                    for ch in win.children():
+                        try:
+                            if (ch.class_name() or "") == "#32770":
+                                return ch
+                        except Exception:
+                            continue
             except Exception:
                 pass
-            # 2. Fallback: top-level windows
+            # 2. Fallback: top-level #32770 owned by vtvl-desktop.exe or strictly verified File Open dialog
             try:
                 for w in desk.windows():
-                    try:
-                        cls = w.class_name() or ""
-                        t = (w.window_text() or "").lower()
-                        if cls == "#32770" and any(k in t for k in ["open", "mở", "chọn tệp", "chọn file", ""]):
-                            return w
-                        if any(k in t for k in ["open", "mở", "chọn tệp", "chọn file"]):
-                            return w
-                    except Exception:
-                        continue
+                    if self._is_file_open_dialog_window(w, desktop_pids):
+                        return w
             except Exception:
                 pass
+            if timeout_sec <= 0.35:
+                break
             time.sleep(0.35)
         return None
 
     def _dismiss_stale_file_dialog_if_any(self) -> None:
-        dlg = self._find_open_file_dialog(timeout_sec=0.3)
+        """Dismiss any leftover Windows File Open dialog WITHOUT ever launching vtvl-desktop.exe."""
+        if not self._is_win_alive(self._win) and not self._find_desktop_pids():
+            return
+        dlg = self._find_open_file_dialog(timeout_sec=0.3, launch_if_closed=False)
         if dlg is None:
             return
         try:
@@ -1671,7 +1702,7 @@ class VTVLDesktopDriver:
             pass
 
     def _interact_windows_file_dialog(self, file_path: str, timeout_sec: float = 12.0) -> None:
-        dlg = self._find_open_file_dialog(timeout_sec=timeout_sec)
+        dlg = self._find_open_file_dialog(timeout_sec=timeout_sec, launch_if_closed=True)
         if dlg is None:
             raise AutomationError("Không thấy hộp thoại Windows chọn file Excel.", step=WorkflowStep.STEP_6_DESKTOP_IMPORT.value)
 
@@ -1762,19 +1793,22 @@ class VTVLDesktopDriver:
             time.sleep(1.2)
 
         # Live-verified dropzone button: "Kéo thả tệp Excel vào đây hoặc bấm để chọn tệp..."
+        # Use allow_offscreen=True + _invoke_button so smaller screens (1366x768 / 125%-150% DPI) scroll cleanly!
         choose_btn = self._find_by_type(
             "Button",
             ["bấm để chọn tệp", "Kéo thả tệp Excel", "Chọn tệp", "Chọn file"],
             timeout_sec=10.0,
+            allow_offscreen=True,
         )
         if choose_btn is None:
             raise AutomationError("Không tìm thấy vùng/nút chọn file Excel trong màn 'Nhập từ Excel'.", step=step)
 
-        self._click(choose_btn)
+        self._invoke_button(choose_btn, focus_main=True)
         try:
             self._interact_windows_file_dialog(unit.excel_meta.file_path, timeout_sec=10.0)
         except AutomationError:
             # Fallback to PostMessage / physical click if WebView2 file chooser required mouse activation
+            self._scroll_into_view(choose_btn)
             self._click_physical_ctrl(choose_btn, focus_main=True)
             self._interact_windows_file_dialog(unit.excel_meta.file_path, timeout_sec=15.0)
         time.sleep(2.5)
@@ -1795,20 +1829,27 @@ class VTVLDesktopDriver:
                 step=step,
             )
 
-        # Click live-verified validate button: "Tải lên và kiểm tra" (MUST exist & be enabled!)
-        val_btn = self._find_by_type("Button", ["Tải lên và kiểm tra", "Kiểm tra tệp", "Kiểm tra"], timeout_sec=15.0)
+        # Click live-verified validate button: "Tải lên và kiểm tra" (allow_offscreen=True for 1366x768 / 125%-150% DPI!)
+        val_btn = self._find_by_type(
+            "Button",
+            ["Tải lên và kiểm tra", "Kiểm tra tệp", "Kiểm tra"],
+            timeout_sec=15.0,
+            allow_offscreen=True,
+        )
         if val_btn is None or not val_btn.is_enabled():
             raise AutomationError(
                 f"Không tìm thấy hoặc nút 'Tải lên và kiểm tra' đang bị khóa cho file '{unit.excel_meta.file_name}'.",
                 step=step,
             )
         self.logger.info(f"[Bước 6] Đã xác nhận file '{unit.excel_meta.file_name}' -> bấm 'Tải lên và kiểm tra'...")
-        self._click(val_btn)
+        self._invoke_button(val_btn, focus_main=True)
         time.sleep(3.5)  # Give laggy app ample time to enter validation state before polling
 
         # Wait until Step 3 ('Xem kết quả') finishes rendering:
         # Look for 'Tổng số dòng kiểm tra' + 'Số dòng còn lỗi phải sửa' OR enabled 'Tiếp tục kết chuyển' button.
         deadline = time.monotonic() + self.config.import_timeout_sec
+        val_click_retried = False
+        val_click_ts = time.monotonic()
         raw_texts: List[str] = []
         body = ""
         commit_btn: Optional[UIAWrapper] = None
@@ -1836,8 +1877,9 @@ class VTVLDesktopDriver:
             if not is_busy:
                 cand_commit = self._find_by_type(
                     "Button",
-                    ["Tiếp tục kết chuyển", "Kết chuyển vào hồ sơ", "Kết chuyển"],
+                    ["Tiếp tục kết chuyển", "Kết chuyển vào hồ sơ"],
                     timeout_sec=0.3,
+                    allow_offscreen=True,
                 )
                 has_summary = "số dòng còn lỗi phải sửa" in low and "tổng số dòng kiểm tra" in low
                 if has_summary or (cand_commit is not None and cand_commit.is_enabled()):
@@ -1851,6 +1893,20 @@ class VTVLDesktopDriver:
                     body = "\n".join(raw_texts)
                     commit_btn = cand_commit
                     break
+                # Guard: if 'Tải lên và kiểm tra' is still sitting idle after 6s, retry physical click once!
+                if not val_click_retried and (time.monotonic() - val_click_ts) >= 6.0:
+                    still_val = self._find_by_type(
+                        "Button",
+                        ["Tải lên và kiểm tra", "Kiểm tra tệp"],
+                        timeout_sec=0.3,
+                        allow_offscreen=True,
+                    )
+                    if still_val is not None and still_val.is_enabled():
+                        val_click_retried = True
+                        self.logger.info("[Bước 6] Nút 'Tải lên và kiểm tra' chưa phản hồi -> cuộn và bấm lại...")
+                        self._scroll_into_view(still_val)
+                        self._click_physical_ctrl(still_val, focus_main=True)
+                        time.sleep(2.0)
             time.sleep(1.0)
 
         # Parse exact live v1.2.39 summary cards:
@@ -1906,23 +1962,41 @@ class VTVLDesktopDriver:
                 "Button",
                 ["Tiếp tục kết chuyển", "Kết chuyển vào hồ sơ", "Kết chuyển"],
                 timeout_sec=10.0,
+                allow_offscreen=True,
             )
         if commit_btn is None or not commit_btn.is_enabled():
             raise AutomationError(f"Nút 'Tiếp tục kết chuyển' không khả dụng cho '{unit.excel_meta.file_name}'.", step=step)
 
         self.logger.info(f"[Bước 6] File Excel đạt 100% ({valid_rows}/{total_rows} dòng, 0 lỗi) -> bấm '{commit_btn.window_text()}'...")
-        self._click(commit_btn)
+        self._invoke_button(commit_btn, focus_main=True)
         time.sleep(2.5)
 
         # Wizard Step 3 ('Tiếp tục kết chuyển') advances to Step 4 ('Kết chuyển vào hồ sơ') —
-        # Note: on 1080p screens 'Kết chuyển vào hồ sơ' sits below the fold (vis=False, en=True), so use allow_offscreen=True!
+        # Note: on 1080p / 1366x768 screens 'Kết chuyển vào hồ sơ' sits below the fold (vis=False, en=True), so use allow_offscreen=True!
         final_commit_btn = self._find_modal_button(
             ["Kết chuyển vào hồ sơ", "Bắt đầu kết chuyển", "Xác nhận kết chuyển", "Kết chuyển dữ liệu", "Kết chuyển", "Xác nhận", "Đồng ý"],
             exclude_ctrl=commit_btn,
             exclude_exact=["Tiếp tục kết chuyển", "Hủy", "Quay lại", "Nạp lại tệp đã sửa"],
-            timeout_sec=15.0,
+            timeout_sec=8.0,
             allow_offscreen=True,
         )
+        # Guard: if Step 3 'Tiếp tục kết chuyển' didn't advance on first click, scroll & click physically once more
+        if final_commit_btn is None:
+            still_step3 = self._find_by_type(
+                "Button", ["Tiếp tục kết chuyển"], exact=True, timeout_sec=0.4, allow_offscreen=True
+            )
+            if still_step3 is not None and still_step3.is_enabled():
+                self.logger.info("[Bước 6] Nút 'Tiếp tục kết chuyển' chưa sang bước 4 -> cuộn và bấm lại...")
+                self._scroll_into_view(still_step3)
+                self._click_physical_ctrl(still_step3, focus_main=True)
+                time.sleep(2.5)
+                final_commit_btn = self._find_modal_button(
+                    ["Kết chuyển vào hồ sơ", "Bắt đầu kết chuyển", "Xác nhận kết chuyển", "Kết chuyển dữ liệu", "Kết chuyển", "Xác nhận", "Đồng ý"],
+                    exclude_ctrl=still_step3,
+                    exclude_exact=["Tiếp tục kết chuyển", "Hủy", "Quay lại", "Nạp lại tệp đã sửa"],
+                    timeout_sec=10.0,
+                    allow_offscreen=True,
+                )
         if final_commit_btn is not None:
             self.logger.info(f"[Bước 6] Xác nhận bước 4 kết chuyển -> bấm '{final_commit_btn.window_text()}'...")
             self._invoke_button(final_commit_btn, focus_main=True)

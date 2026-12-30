@@ -25,6 +25,8 @@ def load_config(path: Optional[Path] = None) -> RunConfig:
     # Auto-resolve empty or foreign-machine paths so the portable package works out-of-the-box on any PC
     if not cfg.data_root_dir or not Path(cfg.data_root_dir).exists():
         cfg.data_root_dir = str(base_dir / "DU_LIEU")
+    if not cfg.excel_staging_dir or not Path(cfg.excel_staging_dir).parent.exists():
+        cfg.excel_staging_dir = str(base_dir / "DU_LIEU_GHEP")
     if not cfg.report_root_dir or not Path(cfg.report_root_dir).parent.exists():
         cfg.report_root_dir = str(base_dir / "BAO_CAO")
     if not cfg.desktop_exe_path or not Path(cfg.desktop_exe_path).exists():

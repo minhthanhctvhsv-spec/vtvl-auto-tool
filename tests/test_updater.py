@@ -66,7 +66,7 @@ def test_updater_script_waits_for_exit_aborts_if_running_and_relaunches_both_mod
     assert "set PID=43210" in bat_frozen
     assert "ABORT_STILL_RUNNING" in bat_frozen
     assert "/FO CSV /NH" in bat_frozen
-    assert "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git _internal" in bat_frozen
+    assert "/XD DU_LIEU DU_LIEU_GHEP BAO_CAO .chrome-debug-profile .venv .git _internal" in bat_frozen
     assert "/XF config.json selectors_override.json" in bat_frozen
     assert f'start "" /D "{app_dir.resolve()}" "{(app_dir / "VTVL_Auto_Tool.exe").resolve()}"' in bat_frozen
 
@@ -81,4 +81,4 @@ def test_updater_script_waits_for_exit_aborts_if_running_and_relaunches_both_mod
     bat_src = bat_path.read_text(encoding="utf-8")
     assert "ABORT_STILL_RUNNING" in bat_src
     assert "main.py" in bat_src
-    assert "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git __pycache__" in bat_src
+    assert "/XD DU_LIEU DU_LIEU_GHEP BAO_CAO .chrome-debug-profile .venv .git __pycache__" in bat_src

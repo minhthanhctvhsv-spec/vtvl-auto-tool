@@ -159,11 +159,13 @@ class AccountRow:
 
     @property
     def effective_kekhai_password(self) -> str:
-        return (self.bot_applied_password or self.kekhai_password or self.target_new_password).strip()
+        # Never fall back to unapplied target_new_password (column J) as a live password!
+        return (self.bot_applied_password or self.kekhai_password).strip()
 
     @property
     def effective_pheduyet_password(self) -> str:
-        return (self.bt_bot_applied_password or self.pheduyet_password or self.target_new_password).strip()
+        # Never fall back to unapplied target_new_password (column J) as a live password!
+        return (self.bt_bot_applied_password or self.pheduyet_password).strip()
 
 
 @dataclass

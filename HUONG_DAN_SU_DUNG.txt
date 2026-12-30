@@ -1,68 +1,93 @@
 =======================================================================
-  VTVL AUTO TOOL v2.2.6 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v2.2.7 — HƯỚNG DẪN SỬ DỤNG CHI TIẾT & NGẮN GỌN
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON, KHÔNG CẦN GOOGLE SHEETS)
    - Windows 10 / Windows 11 (64-bit).
    - Đã cài phần mềm Desktop "Kê khai VTVL" (vtvl-desktop.exe).
-   - Đã cài Google Chrome.
+   - Đã cài Google Chrome (khuyến nghị) hoặc Microsoft Edge.
    - Có kết nối Internet tới https://kekhaivtvl.dcs.vn/.
+   - Khi chạy, tool tự động phóng to toàn màn hình cả Web Chrome và Desktop App.
 
-2. 3 CHẾ ĐỘ HOẠT ĐỘNG & LOẠI CẤP (2 CẤP / 3 CẤP) TRÊN CÙNG MỘT GIAO DIỆN
-   Ở thanh trên cùng, chọn Chế độ (1 / 2 / 3) và chọn Loại cấp: "2 cấp (1 Bí thư)" hoặc "3 cấp (2 Bí thư)":
+2. THANH ĐIỀU KHIỂN TRÊN CÙNG
+   - Chế độ:
+       [1. Lấy & đổi TK/MK] : Lấy MK tạm trên Web Quản trị và đổi sang MK cố định.
+       [2. Nhập liệu]       : Chạy tự động quy trình trả hồ sơ → App → duyệt & đóng gói.
+       [3. Toàn trình]      : Chạy liền mạch từ Lấy/Đổi MK → Ghép file → Nhập liệu.
+   - Loại cấp:
+       [2 cấp (1 Bí thư)]   : Mặc định — 1 TK Bí thư (Xã/Phường) + 1 TK Nhập liệu.
+       [3 cấp (2 Bí thư)]   : 2 TK Bí thư (Cấp trên/Tỉnh trả về + Cấp dưới/Xã trả/duyệt/đóng gói)
+                              + 1 TK Nhập liệu.
+   - Nút [↻ Cập nhật]:
+       Tự kiểm tra và tải bản vá mới từ GitHub. Chỉ hoạt động khi không có tác vụ đang chạy;
+       tải xong sẽ TỰ ĐỘNG TẮT phần mềm, cài bản mới rồi TỰ MỞ LẠI (giữ nguyên 100% DU_LIEU,
+       DU_LIEU_GHEP, BAO_CAO, config.json và .chrome-debug-profile).
 
-   [Chế độ 1 — Lấy & đổi TK/MK]
-   - Bấm "Tạo Excel mẫu" để tạo file Excel gọn chuẩn (hoặc chọn file VTVL_Sheet_Mau.xlsx cũ).
-   - Nhập danh sách từ hàng 3: Xã/phường, Đơn vị, Mã hồ sơ, Tên tk đơn vị, TK bí thư, Mật khẩu mới.
-     (Nếu thiếu Mã hồ sơ hoặc tên TK, có sẵn nút "Tự dò TK (F/K)" và "Lấy Mã cơ quan (/to-chuc)".)
-   - ĐÓNG file Excel trong Microsoft Excel trước khi bấm chạy!
-   - Bấm thẳng "2. Bắt đầu Lấy & Đổi TK/MK":
-     + Nếu có tài khoản cần lấy MK tạm mà Chrome Quản trị (9222) chưa mở, tool TỰ ĐỘNG bật Chrome
-       tới trang quản trị. Nếu phiên đăng nhập cũ còn hạn -> tự chạy luôn; nếu cần đăng nhập ->
-       tool tự chờ bạn đăng nhập trên cửa sổ Chrome đó và TỰ ĐỘNG chạy tiếp ngay khi xong!
-     + (Nếu tất cả tài khoản trong Excel đã có sẵn MK thì tool tự bỏ qua bước Chrome Quản trị.)
-     + Pha 1: Lấy MK tạm (mỗi TK Bí thư xã chỉ reset 1 lần), ghi an toàn vào Excel TRƯỚC khi đóng popup.
-     + Pha 2A: Đổi MK Bí thư (pheduyet) qua Web ẩn danh cô lập (tự xoay hậu tố !, &, $, # nếu trùng 5 MK).
-     + Pha 2B: Đổi MK Nhập liệu (kekhai) trên Desktop App (tự đăng xuất sạch sau mỗi tài khoản).
-     + Mật khẩu thực tế sau khi đổi được CẬP NHẬT TRỰC TIẾP vào cột MK đơn vị / MK bí thư trong Excel
-       và tự lan truyền đủ cho mọi đơn vị cùng xã.
+3. HƯỚNG DẪN 2 FILE EXCEL MẪU (TRONG THƯ MỤC DU_LIEU_MAU HOẶC NÚT "+ Tạo Excel mẫu")
+   Nhập dữ liệu từ HÀNG 3 trở xuống, không sửa hàng tiêu đề (hàng 2), luôn ĐÓNG file Excel
+   trước khi bấm chạy:
+   - VTVL_Mau_DoiMK_ToanTrinh_CD1_3.xlsx (dùng cho Chế độ 1 & Chế độ 3):
+       + Ô tô màu XANH DƯƠNG (B–D): Xã/phường, Đơn vị, Mã hồ sơ.
+       + Ô tô màu VÀNG KEM (F, H, J): Tên tk đơn vị, TK bí thư, Mật khẩu mới muốn đổi.
+       + Ô TRẮNG (G, I và K–U): ĐỂ TRỐNG — tool tự lấy MK tạm và tự ghi MK thực tế sau đổi.
+   - VTVL_Mau_NhapLieu_CD2.xlsx (dùng cho Chế độ 2 nguồn Excel TK/MK):
+       + Ô tô màu XANH DƯƠNG (B–D): Xã/phường, Đơn vị, Mã hồ sơ.
+       + Ô tô màu XANH BẠC HÀ (F–I): Tên tk đơn vị, MK đơn vị đang dùng, TK bí thư, MK bí thư đang dùng.
+       + Ô TRẮNG (J và K–U): Không cần điền (Chế độ 2 không đổi mật khẩu).
 
-   [Chế độ 2 — Nhập liệu]
-   - Chọn 1 trong 2 "Nguồn đầu vào Nhập liệu":
-     (A) "Thư mục DU_LIEU chuẩn": chạy từ các thư mục con (mỗi thư mục có 1 thong_tin.txt + 1 .xlsx):
-     (B) "Excel TK/MK + Thư mục file kê khai": chọn File Excel TK/MK (đã có mật khẩu) + Thư mục
-         chứa file kê khai lộn xộn (+ điền 1 dòng TK Bí thư Cấp trên nếu chạy 3 cấp) -> bấm
-         "① Ghép & Kiểm tra hàng đợi" để tự ghép và nạp thẳng hàng đợi (KHÔNG chạy bước đổi MK).
-     * Loại "2 cấp (1 Bí thư)" (mặc định): file .txt gồm ĐÚNG 3 dòng:
-         Dòng 1: TK_bi_thu | MatKhau
-         Dòng 2: TK_nhap_lieu | MatKhau
-         Dòng 3: Ma_don_vi
-       -> Chạy 10 bước: Trả hồ sơ (Bí thư) -> Nhập liệu & Giao nộp (App) -> Duyệt & Đóng gói (Bí thư).
-     * Loại "3 cấp (2 Bí thư)": file .txt gồm ĐÚNG 4 dòng:
-         Dòng 1: TK_bi_thu_cap_tren | MatKhau   (TK Bí thư Tỉnh — dùng để trả về)
-         Dòng 2: TK_bi_thu_cap_duoi | MatKhau   (TK Bí thư Xã/Phường)
-         Dòng 3: TK_nhap_lieu | MatKhau         (TK Đơn vị kê khai trên App)
-         Dòng 4: Ma_don_vi
-       -> Chạy Bước 2A (Bí thư Cấp trên trả về, xong tự đóng Chrome cô lập phiên) -> Bước 2B (Bí thư
-          Cấp dưới trả về) -> Bước 3-8 (App) -> Bước 9-10 (Bí thư Cấp dưới duyệt & đóng gói gửi cấp trên -> Xong).
-   - Bấm "1. Xem trước & Kiểm tra hàng đợi" -> "2. Bắt đầu / Tiếp tục chạy".
-   - Hỗ trợ chọn đơn vị lẻ ("Chạy đơn vị đang chọn" + chọn bước bắt đầu) và "Xóa khỏi hàng đợi".
+4. CÁC BƯỚC THAO TÁC THEO TỪNG CHẾ ĐỘ
 
-   [Chế độ 3 — Toàn trình]
-   - Chọn: (1) File Excel danh sách tài khoản (.xlsx) và (2) Thư mục chứa hàng loạt file Excel
-     kê khai lộn xộn (tên file có chứa Mã hồ sơ như CP-T01X..., QH-..., MT-..., Đ-...).
-   - Nếu chọn loại "3 cấp (2 Bí thư)": điền thêm 1 dòng "TK Bí thư Cấp trên (3 cấp)" dạng
-     TK_bi_thu_cap_tren | MatKhau để tool tự ghép thành file thong_tin.txt 4 dòng (không ảnh hưởng file Excel mẫu).
-   - Bấm "2. Chạy Toàn trình":
-     + Pha 1–2: Tự lấy MK tạm & đổi MK (Bí thư trên Web, Nhập liệu trên App), cập nhật MK mới vào Excel.
-     + Đối soát & ghép file: Tự trích Mã hồ sơ từ tên file .xlsx kê khai, ghép vào DU_LIEU/ và xuất
-       báo cáo đối soát tại BAO_CAO\doi_soat_ghep_file.xlsx (Khớp / Thiếu file / Trùng file / File dư).
-     + Pha 3: Tự chạy Nhập liệu tuần tự cho toàn bộ các đơn vị Khớp.
+   [CHẾ ĐỘ 1 — Lấy & đổi TK/MK]
+   Bước 1: Chọn File Excel tài khoản (hoặc bấm "+ Tạo Excel mẫu" để tạo mẫu Chế độ 1 & 3).
+   Bước 2: (Tùy chọn) Nếu thiếu Tên TK hoặc Mã hồ sơ → bấm "Tự dò TK (F/K)" hoặc
+           "Lấy Mã cơ quan (/to-chuc)". Có thể điền ô "Lọc Xã/phường" để chạy từng xã.
+   Bước 3: Bấm "① Xem trước Excel TK" để kiểm tra danh sách.
+   Bước 4: ĐÓNG file trong Excel → bấm "▶ ② Bắt đầu Lấy & Đổi TK/MK":
+           - Nếu có TK chưa có MK tạm, tool tự bật Chrome Quản trị (cổng 9222). Bạn chỉ cần
+             đăng nhập TK quản trị nếu được hỏi, tool tự chờ và chạy tiếp ngay khi xong.
+           - Đổi MK Bí thư qua Web ẩn danh cô lập (tự xoay hậu tố !, &, $, # nếu trùng 5 MK).
+           - Đổi MK Nhập liệu trên Desktop App (tự đăng xuất sạch sau mỗi tài khoản).
+           - Tự cập nhật mật khẩu thực tế vào cột G/I và lan truyền cho mọi đơn vị cùng xã.
 
-3. AN TOÀN & CẬP NHẬT PHẦN MỀM
-   - Phím dừng khẩn cấp mọi lúc: Ctrl+Shift+Q (hoặc nút đỏ DỪNG KHẨN CẤP).
-   - Mọi mật khẩu đều bị che trong nhật ký chạy (BAO_CAO\nhat_ky_chay.log).
-   - Khi có bản cập nhật mới, bấm nút "Cập nhật" ở góc trên bên phải (chỉ bấm khi không có tác vụ
-     đang chạy): sau khi tải xong, phần mềm sẽ TỰ ĐỘNG TẮT hoàn toàn, cài bản mới rồi TỰ MỞ LẠI
-     phiên bản mới (giữ nguyên 100% DU_LIEU\, BAO_CAO\, config.json và .chrome-debug-profile\).
+   [CHẾ ĐỘ 2 — Nhập liệu]
+   Chọn 1 trong 2 "Nguồn đầu vào Nhập liệu":
+   (A) "📁 Thư mục DU_LIEU chuẩn":
+       Mỗi thư mục con gồm ĐÚNG 1 file .xlsx kê khai + 1 file thong_tin.txt:
+       - Loại 2 cấp (3 dòng):
+           Dòng 1: TK_bi_thu | MatKhau
+           Dòng 2: TK_nhap_lieu | MatKhau
+           Dòng 3: Ma_don_vi
+       - Loại 3 cấp (4 dòng):
+           Dòng 1: TK_bi_thu_cap_tren | MatKhau   (TK Bí thư Tỉnh — dùng để trả về)
+           Dòng 2: TK_bi_thu_cap_duoi | MatKhau   (TK Bí thư Xã/Phường)
+           Dòng 3: TK_nhap_lieu | MatKhau         (TK Đơn vị kê khai trên App)
+           Dòng 4: Ma_don_vi
+       → Bấm "① Kiểm tra hàng đợi" → "▶ ② Bắt đầu / Tiếp tục".
+
+   (B) "📊 Excel TK/MK + Thư mục file kê khai" (KHÔNG đổi mật khẩu):
+       - Chọn File Excel TK/MK (đã có MK ở cột G & I) + Thư mục chứa file kê khai lộn xộn.
+       - Nếu chọn 3 cấp: điền thêm 1 dòng "TK Bí thư Cấp trên (3 cấp)" dạng TK | MK.
+       → Bấm "① Ghép & Kiểm tra" (tool tự ghép vào thư mục tạm DU_LIEU_GHEP, không đụng vào
+         thư mục DU_LIEU gốc) → "▶ ② Bắt đầu / Tiếp tục".
+
+   * Thao tác nhanh trên bảng hàng đợi:
+     - Chọn 1 hoặc nhiều dòng → "▷ Chạy dòng chọn" (cho phép chọn bắt đầu từ bước bất kỳ nếu đã
+       làm tay dở dang) hoặc "✕ Bỏ dòng chọn" (chỉ bỏ khỏi hàng đợi, không xóa file gốc).
+     - Chuột phải vào dòng để chạy lẻ / mở thư mục đơn vị / bỏ khỏi hàng đợi; bấm đúp để xem lỗi.
+     - Tự xử lý đủ các trạng thái Bước 2 (Trả lại trực tiếp / Hủy phê duyệt → Trả lại / Hủy giao nộp
+       gói → Trả lại / Trả gói con từ Gói bị trả lại) và Bước 10 (Giao nộp lại cả gói ở Gói bị trả lại
+       HOẶC tick chọn hết hồ sơ con ở Hàng chờ phê duyệt → Đóng gói & giao nộp).
+
+   [CHẾ ĐỘ 3 — Toàn trình]
+   - Chọn File Excel tài khoản (mẫu Chế độ 1 & 3) + Thư mục chứa file Excel kê khai lộn xộn
+     (+ điền 1 dòng TK Bí thư Cấp trên nếu chạy 3 cấp).
+   - Bấm "① Kiểm tra & Đối soát" để đối chiếu trước hoặc bấm thẳng
+     "▶ ② Chạy Toàn trình (Đổi MK → Ghép → Nhập liệu)".
+   - Báo cáo đối soát lưu tại BAO_CAO\doi_soat_ghep_file.xlsx; kết quả nhập liệu lưu tại
+     BAO_CAO\ket_qua.xlsx.
+
+5. AN TOÀN & XỬ LÝ SỰ CỐ
+   - Dừng khẩn cấp bất kỳ lúc nào: bấm nút "■ DỪNG KHẨN CẤP" hoặc phím tắt Ctrl+Shift+Q.
+   - Nhật ký chi tiết & ảnh chụp lỗi lưu trong thư mục BAO_CAO\ (toàn bộ mật khẩu tự động ẩn).
+   - Nếu gặp lỗi "Không thể ghi file Excel": hãy đóng file .xlsx đang mở trong Microsoft Excel.
 =======================================================================

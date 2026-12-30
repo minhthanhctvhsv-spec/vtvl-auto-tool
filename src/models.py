@@ -121,6 +121,8 @@ class RunConfig:
     app_mode: str = AppMode.DATA_ENTRY.value
     # v2.2.2 Mode 2 input source: "FOLDER" (DU_LIEU chuẩn) or "EXCEL" (Excel TK/MK + Thư mục file kê khai)
     data_entry_input_source: str = "FOLDER"
+    # v2.2.7 Dedicated staging folder for Excel / Mode 3 materialization (never pollutes user's custom DU_LIEU folder!)
+    excel_staging_dir: str = ""
     account_excel_path: str = ""
     account_sheet_name: str = ""
     excel_source_dir: str = ""
