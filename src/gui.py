@@ -170,52 +170,52 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(
             """
             QMainWindow {
-                background-color: #F6F7FB;
+                background-color: #FDF5F7;
             }
             QWidget {
                 font-family: 'Segoe UI', 'Arial', sans-serif;
                 font-size: 9.5pt;
-                color: #2B3648;
+                color: #3B2934;
             }
             QFrame#topBarFrame {
                 background-color: #FFFFFF;
-                border: 1px solid #E2E8F4;
+                border: 1px solid #F3D5DF;
                 border-radius: 9px;
             }
             QFrame#guideBanner {
-                background-color: #F1F6FF;
-                border: 1px solid #D0E1FE;
-                border-left: 4px solid #93B4FD;
+                background-color: #FFF1F5;
+                border: 1px solid #F7CEDD;
+                border-left: 4px solid #F49BC4;
                 border-radius: 6px;
             }
             QFrame#modePill {
-                background-color: #EEF2FF;
-                border: 1px solid #D4DCFA;
+                background-color: #FDF0F4;
+                border: 1px solid #F5C9D8;
                 border-radius: 7px;
             }
             QFrame#tierPill {
-                background-color: #E6F7F4;
-                border: 1px solid #B5E6DC;
+                background-color: #FFF0F2;
+                border: 1px solid #F6C6CE;
                 border-radius: 7px;
             }
             QFrame#m2SourceBar {
                 background-color: #FFFFFF;
-                border: 1px solid #E2E8F4;
+                border: 1px solid #F3D5DF;
                 border-radius: 7px;
             }
             QFrame#tableCard, QFrame#logCard {
                 background-color: #FFFFFF;
-                border: 1px solid #E2E8F4;
+                border: 1px solid #F3D5DF;
                 border-radius: 8px;
             }
             QGroupBox {
                 background-color: #FFFFFF;
-                border: 1px solid #E2E8F4;
+                border: 1px solid #F3D5DF;
                 border-radius: 8px;
                 margin-top: 9px;
                 padding: 10px 10px 8px 10px;
                 font-weight: bold;
-                color: #2B3E63;
+                color: #5B233C;
             }
             QGroupBox::title {
                 subcontrol-origin: margin;
@@ -223,92 +223,92 @@ class MainWindow(QMainWindow):
                 left: 12px;
                 padding: 0 6px;
                 background-color: #FFFFFF;
-                color: #2B3E63;
+                color: #5B233C;
             }
             QLineEdit, QSpinBox, QComboBox {
                 background-color: #FFFFFF;
-                border: 1px solid #D5DEEC;
+                border: 1px solid #ECC6D4;
                 border-radius: 5px;
                 padding: 4px 8px;
                 min-height: 20px;
-                color: #1E293B;
+                color: #3B2934;
             }
             QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
-                border: 1.5px solid #8BB0F9;
+                border: 1.5px solid #E879A9;
                 background-color: #FFFFFF;
             }
             QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
-                background-color: #F4F6FA;
-                color: #94A3B8;
+                background-color: #FAF1F4;
+                color: #A68E99;
             }
             QPushButton {
                 background-color: #FFFFFF;
-                border: 1px solid #D5DEEC;
+                border: 1px solid #EFCBD8;
                 border-radius: 6px;
                 padding: 5px 11px;
-                color: #2B3648;
+                color: #4A2838;
                 font-weight: 600;
             }
             QPushButton:hover {
-                background-color: #F1F5FD;
-                border-color: #B4C6E7;
+                background-color: #FDF0F5;
+                border-color: #E5A9C0;
             }
             QPushButton:pressed {
-                background-color: #E5EDFA;
+                background-color: #FADCE8;
             }
             QPushButton:disabled {
-                background-color: #F4F6FA;
-                color: #9AA6B8;
-                border-color: #E5EAF3;
+                background-color: #FAF2F5;
+                color: #B49DA7;
+                border-color: #F2DFE6;
             }
             QCheckBox {
                 spacing: 6px;
-                color: #2B3648;
+                color: #3B2934;
             }
             QProgressBar {
-                border: 1px solid #D5DEEC;
+                border: 1px solid #EFCBD8;
                 border-radius: 7px;
-                background-color: #EBF0FA;
+                background-color: #FBEBF1;
                 text-align: center;
                 font-weight: bold;
-                color: #1E3A5F;
+                color: #5B233C;
                 min-height: 18px;
                 max-height: 18px;
             }
             QProgressBar::chunk {
-                background-color: #93C5FD;
+                background-color: #F49AC1;
                 border-radius: 6px;
             }
             QTableWidget {
                 background-color: #FFFFFF;
-                alternate-background-color: #F9FBFE;
+                alternate-background-color: #FFF9FB;
                 border: none;
-                gridline-color: #E8EEF7;
-                selection-background-color: #DDEAFE;
-                selection-color: #1E293B;
+                gridline-color: #F5E3EA;
+                selection-background-color: #FCE2EE;
+                selection-color: #3B2934;
             }
             QTableWidget::item {
                 padding: 4px 6px;
             }
             QHeaderView::section {
-                background-color: #DCE7FA;
-                color: #233B66;
+                background-color: #FADBE7;
+                color: #5B233C;
                 font-weight: bold;
                 padding: 6px 6px;
                 border: none;
-                border-right: 1px solid #C5D5F0;
-                border-bottom: 1px solid #C5D5F0;
+                border-right: 1px solid #EEBFD1;
+                border-bottom: 1px solid #EEBFD1;
             }
             QPlainTextEdit#liveLogBox {
-                background-color: #F8FAFD;
-                color: #2C3E55;
+                background-color: #FFF9FB;
+                color: #4A2C3B;
                 border: none;
                 border-bottom-left-radius: 7px;
                 border-bottom-right-radius: 7px;
                 padding: 6px 8px;
             }
             QSplitter::handle {
-                background-color: #DCE4F2;
+                background-color: #F2CFD9;
                 height: 4px;
                 border-radius: 2px;
             }
@@ -372,17 +372,17 @@ class MainWindow(QMainWindow):
         title_top.setContentsMargins(0, 0, 0, 0)
         title_top.setSpacing(6)
         lbl_brand = QLabel("VTVL Auto Tool")
-        lbl_brand.setStyleSheet("font-size: 11.5pt; font-weight: bold; color: #2B3E63;")
+        lbl_brand.setStyleSheet("font-size: 11.5pt; font-weight: bold; color: #6B1F42;")
         lbl_ver = QLabel(f"v{APP_VERSION}")
         lbl_ver.setStyleSheet(
-            "background-color: #E8EEFF; color: #3B52A4; font-size: 8pt; font-weight: bold; "
+            "background-color: #FCE4EC; color: #9D174D; font-size: 8pt; font-weight: bold; "
             "padding: 1px 6px; border-radius: 9px;"
         )
         title_top.addWidget(lbl_brand)
         title_top.addWidget(lbl_ver)
         title_top.addStretch()
         lbl_sub = QLabel("Tự động hóa kê khai VTVL")
-        lbl_sub.setStyleSheet("font-size: 8pt; color: #64748B;")
+        lbl_sub.setStyleSheet("font-size: 8pt; color: #9B6B7F;")
         title_col.addLayout(title_top)
         title_col.addWidget(lbl_sub)
         brand_lay.addLayout(title_col)
@@ -391,7 +391,7 @@ class MainWindow(QMainWindow):
         # Vertical hairline separator
         sep0 = QFrame()
         sep0.setFrameShape(QFrame.Shape.VLine)
-        sep0.setStyleSheet("color: #E2E8F0;")
+        sep0.setStyleSheet("color: #F3D5DF;")
         top_lay.addWidget(sep0)
 
         # Mode segmented selector
@@ -402,7 +402,7 @@ class MainWindow(QMainWindow):
         mode_pill_lay.setSpacing(4)
 
         lbl_mode = QLabel("Chế độ:")
-        lbl_mode.setStyleSheet("font-weight: bold; color: #3B4C73;")
+        lbl_mode.setStyleSheet("font-weight: bold; color: #7A294E;")
         mode_pill_lay.addWidget(lbl_mode)
 
         self.mode_btn_group = QButtonGroup(self)
@@ -410,9 +410,9 @@ class MainWindow(QMainWindow):
         self._mode_buttons: dict[AppMode, QPushButton] = {}
         mode_btn_style = (
             "QPushButton { padding: 5px 12px; font-weight: bold; border: 1px solid transparent; "
-            "border-radius: 5px; background-color: transparent; color: #3B4C73; } "
-            "QPushButton:checked { background-color: #C7DBFE; color: #1E3A8A; border-color: #93B4FD; } "
-            "QPushButton:hover:!checked { background-color: #E0E7FF; color: #1E3A8A; }"
+            "border-radius: 5px; background-color: transparent; color: #6B2A47; } "
+            "QPushButton:checked { background-color: #FBCFE8; color: #831843; border-color: #F49BC4; } "
+            "QPushButton:hover:!checked { background-color: #FCE4F0; color: #831843; }"
         )
         for m in (AppMode.ACCOUNT_SETUP, AppMode.DATA_ENTRY, AppMode.FULL_PIPELINE):
             btn = QPushButton(APP_MODE_LABELS[m].replace("&", "&&"))
@@ -432,13 +432,13 @@ class MainWindow(QMainWindow):
         tier_pill_lay.setSpacing(4)
 
         lbl_tier = QLabel("Loại cấp:")
-        lbl_tier.setStyleSheet("font-weight: bold; color: #115E59;")
+        lbl_tier.setStyleSheet("font-weight: bold; color: #881337;")
         tier_pill_lay.addWidget(lbl_tier)
 
         tier_btn_style = (
             "QPushButton { padding: 5px 10px; font-weight: bold; border: 1px solid transparent; "
-            "border-radius: 5px; background-color: rgba(255,255,255,0.75); color: #115E59; } "
-            "QPushButton:checked { background-color: #B8EDE3; color: #0F4C47; border-color: #7AD6C6; } "
+            "border-radius: 5px; background-color: rgba(255,255,255,0.78); color: #881337; } "
+            "QPushButton:checked { background-color: #FBD0D9; color: #7A1032; border-color: #F09CB0; } "
             "QPushButton:hover:!checked { background-color: #FFFFFF; }"
         )
         self.tier_btn_group = QButtonGroup(self)
@@ -476,9 +476,9 @@ class MainWindow(QMainWindow):
             "(giữ nguyên 100% DU_LIEU, BAO_CAO, config.json)."
         )
         self.btn_update.setStyleSheet(
-            "QPushButton { background-color: #CCFBF1; color: #115E59; font-weight: bold; padding: 6px 12px; border: 1px solid #7AD6C6; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #A7F3E3; } "
-            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }"
+            "QPushButton { background-color: #F5E6FA; color: #6B216E; font-weight: bold; padding: 6px 12px; border: 1px solid #DFB4F0; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #EDD2F7; } "
+            "QPushButton:disabled { background-color: #FAF2F5; color: #B49DA7; border-color: #F2DFE6; }"
         )
         self.btn_update.clicked.connect(self._on_check_update)
         top_lay.addWidget(self.btn_update)
@@ -491,7 +491,7 @@ class MainWindow(QMainWindow):
         guide_lay = QHBoxLayout(guide_bar)
         guide_lay.setContentsMargins(10, 5, 10, 5)
         self.lbl_guide = QLabel("")
-        self.lbl_guide.setStyleSheet("color: #2B4677; font-size: 9pt;")
+        self.lbl_guide.setStyleSheet("color: #6D2143; font-size: 9pt;")
         self.lbl_guide.setWordWrap(True)
         guide_lay.addWidget(self.lbl_guide)
         root_layout.addWidget(guide_bar)
@@ -504,14 +504,14 @@ class MainWindow(QMainWindow):
         src_lay.setSpacing(8)
 
         lbl_src = QLabel("Nguồn đầu vào Nhập liệu:")
-        lbl_src.setStyleSheet("font-weight: bold; color: #2B3E63;")
+        lbl_src.setStyleSheet("font-weight: bold; color: #5B233C;")
         src_lay.addWidget(lbl_src)
 
         src_btn_style = (
-            "QPushButton { padding: 4px 12px; font-weight: bold; border: 1px solid #D5DEEC; "
-            "border-radius: 5px; background-color: #F8FAFE; color: #3B4C73; } "
-            "QPushButton:checked { background-color: #DDD6FE; color: #3B2F7F; border-color: #B7A6FB; } "
-            "QPushButton:hover:!checked { background-color: #EEF2FF; color: #1E3A8A; }"
+            "QPushButton { padding: 4px 12px; font-weight: bold; border: 1px solid #EFCBD8; "
+            "border-radius: 5px; background-color: #FFF9FB; color: #6B2A47; } "
+            "QPushButton:checked { background-color: #F5D0E6; color: #6D1847; border-color: #E49AC6; } "
+            "QPushButton:hover:!checked { background-color: #FCEAF3; color: #831843; }"
         )
         self.src_btn_group = QButtonGroup(self)
         self.src_btn_group.setExclusive(True)
@@ -539,7 +539,7 @@ class MainWindow(QMainWindow):
         src_lay.addWidget(self.btn_src_excel)
 
         self.lbl_src_hint = QLabel("")
-        self.lbl_src_hint.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+        self.lbl_src_hint.setStyleSheet("color: #8E6376; font-size: 8.5pt;")
         src_lay.addWidget(self.lbl_src_hint)
         src_lay.addStretch()
         root_layout.addWidget(self.m2_source_bar)
@@ -556,8 +556,8 @@ class MainWindow(QMainWindow):
         btn_pick_acc.clicked.connect(self._pick_account_excel)
         self.btn_create_tpl = QPushButton("+ Tạo Excel mẫu")
         self.btn_create_tpl.setStyleSheet(
-            "QPushButton { background-color: #D1FAE5; color: #14532D; font-weight: bold; border: 1px solid #86EFAC; padding: 5px 10px; } "
-            "QPushButton:hover { background-color: #A7F3D0; }"
+            "QPushButton { background-color: #FFE4F0; color: #831843; font-weight: bold; border: 1px solid #F4A5C8; padding: 5px 10px; } "
+            "QPushButton:hover { background-color: #FBCFE8; }"
         )
         self.btn_create_tpl.clicked.connect(self._on_create_template_xlsx)
         btn_open_acc = QPushButton("Mở Excel")
@@ -575,8 +575,8 @@ class MainWindow(QMainWindow):
         )
         self.btn_match_now = QPushButton("Ghép && Đối soát → DU_LIEU")
         self.btn_match_now.setStyleSheet(
-            "QPushButton { background-color: #EDE9FE; color: #4C1D95; font-weight: bold; border: 1px solid #C4B5FD; padding: 5px 10px; } "
-            "QPushButton:hover { background-color: #DDD6FE; }"
+            "QPushButton { background-color: #F5E1FD; color: #6B21A8; font-weight: bold; border: 1px solid #DFB4F5; padding: 5px 10px; } "
+            "QPushButton:hover { background-color: #EBD0FC; }"
         )
         self.btn_match_now.clicked.connect(self._on_reconcile_and_materialize)
         self.row_excel_src_widget = self._hbox(self.ed_excel_src_dir, self.btn_pick_excel_src, self.btn_match_now)
@@ -584,14 +584,14 @@ class MainWindow(QMainWindow):
         acc_form.addRow(self.lbl_excel_src, self.row_excel_src_widget)
 
         self.lbl_upper_sec = QLabel("TK Bí thư Cấp trên (3 cấp):")
-        self.lbl_upper_sec.setStyleSheet("font-weight: bold; color: #0F5E78;")
+        self.lbl_upper_sec.setStyleSheet("font-weight: bold; color: #9D174D;")
         self.ed_upper_secretary = QLineEdit()
         self.ed_upper_secretary.setPlaceholderText(
             "VD: pheduyet_tinh | MatKhauTinh123 — dùng khi ghép file 3 cấp từ Excel (nguồn DU_LIEU chuẩn đọc trực tiếp dòng 1 thong_tin.txt)"
         )
         self.ed_upper_secretary.setStyleSheet(
-            "QLineEdit { border: 1.5px solid #93D5FA; background-color: #F2FAFF; } "
-            "QLineEdit:focus { border: 1.5px solid #60B5F4; background-color: #FFFFFF; }"
+            "QLineEdit { border: 1.5px solid #F4A5C8; background-color: #FFF6FA; } "
+            "QLineEdit:focus { border: 1.5px solid #E879A9; background-color: #FFFFFF; }"
         )
         acc_form.addRow(self.lbl_upper_sec, self.ed_upper_secretary)
 
@@ -668,9 +668,9 @@ class MainWindow(QMainWindow):
         self.btn_toggle_advanced.setCheckable(True)
         self.btn_toggle_advanced.setChecked(False)
         self.btn_toggle_advanced.setStyleSheet(
-            "QPushButton { background-color: #F8FAFC; color: #334155; border: 1px solid #CBD5E1; "
+            "QPushButton { background-color: #FFF9FB; color: #6B2A47; border: 1px solid #EFCBD8; "
             "border-radius: 5px; padding: 4px 10px; font-size: 8.5pt; } "
-            "QPushButton:checked { background-color: #EFF6FF; color: #1D4ED8; border-color: #93C5FD; }"
+            "QPushButton:checked { background-color: #FCE4F0; color: #831843; border-color: #F49BC4; }"
         )
         self.btn_toggle_advanced.toggled.connect(self._on_toggle_advanced_settings)
         sub_row.addWidget(self.btn_toggle_advanced)
@@ -680,7 +680,7 @@ class MainWindow(QMainWindow):
         self.advanced_panel = QFrame()
         self.advanced_panel.setObjectName("advancedPanel")
         self.advanced_panel.setStyleSheet(
-            "QFrame#advancedPanel { background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; }"
+            "QFrame#advancedPanel { background-color: #FFF8FA; border: 1px solid #F3D5DF; border-radius: 6px; }"
         )
         adv_grid = QHBoxLayout(self.advanced_panel)
         adv_grid.setContentsMargins(10, 8, 10, 8)
@@ -763,24 +763,24 @@ class MainWindow(QMainWindow):
         action_outer.setSpacing(6)
 
         primary_green = (
-            "QPushButton { background-color: #DCFCE7; color: #14532D; font-weight: bold; border: 1px solid #86EFAC; padding: 0 15px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #BBF7D0; } "
-            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }"
+            "QPushButton { background-color: #F9B8D0; color: #6B1037; font-weight: bold; border: 1px solid #EA87AE; padding: 0 15px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #F69EC0; } "
+            "QPushButton:disabled { background-color: #FAF2F5; color: #B49DA7; border-color: #F2DFE6; }"
         )
         primary_blue = (
-            "QPushButton { background-color: #E0E7FF; color: #1E3A8A; font-weight: bold; border: 1px solid #A5B4FC; padding: 0 12px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #C7D2FE; } "
-            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }"
+            "QPushButton { background-color: #F3E8FF; color: #581C87; font-weight: bold; border: 1px solid #D8B4FE; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #E9D5FF; } "
+            "QPushButton:disabled { background-color: #FAF2F5; color: #B49DA7; border-color: #F2DFE6; }"
         )
         warn_amber = (
-            "QPushButton { background-color: #FEF3C7; color: #78350F; font-weight: bold; border: 1px solid #FCD34D; padding: 0 12px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #FDE68A; } "
-            "QPushButton:disabled { background-color: #F8F7F4; color: #A8A29E; border-color: #E7E5E4; }"
+            "QPushButton { background-color: #FFE8D6; color: #7C2D12; font-weight: bold; border: 1px solid #FDBA8C; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #FED7BA; } "
+            "QPushButton:disabled { background-color: #FAF4F0; color: #B8A39A; border-color: #F2E4DC; }"
         )
         step1_style = (
-            "QPushButton { background-color: #E0F2FE; color: #0C4A6E; font-weight: bold; border: 1.5px solid #7DD3FC; padding: 0 13px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #BAE6FD; } "
-            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }"
+            "QPushButton { background-color: #FCE7F3; color: #831843; font-weight: bold; border: 1.5px solid #F4A5C8; padding: 0 13px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #FBCFE8; } "
+            "QPushButton:disabled { background-color: #FAF2F5; color: #B49DA7; border-color: #F2DFE6; }"
         )
 
         # --- Mode 1 Action Buttons ---
@@ -802,9 +802,9 @@ class MainWindow(QMainWindow):
         self.btn_m1_resolve = QPushButton("Tự dò TK (F/K)")
         self.btn_m1_resolve.setMinimumHeight(36)
         self.btn_m1_resolve.setStyleSheet(
-            "QPushButton { background-color: #EDE9FE; color: #4C1D95; font-weight: bold; border: 1px solid #C4B5FD; padding: 0 12px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #DDD6FE; } "
-            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }"
+            "QPushButton { background-color: #F5E1FD; color: #6B21A8; font-weight: bold; border: 1px solid #DFB4F5; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #EBD0FC; } "
+            "QPushButton:disabled { background-color: #FAF2F5; color: #B49DA7; border-color: #F2DFE6; }"
         )
         self.btn_m1_resolve.clicked.connect(self._on_run_resolve_accounts)
 
@@ -852,7 +852,7 @@ class MainWindow(QMainWindow):
 
         sep_m2 = QFrame()
         sep_m2.setFrameShape(QFrame.Shape.VLine)
-        sep_m2.setStyleSheet("color: #CBD5E1;")
+        sep_m2.setStyleSheet("color: #F2CFD9;")
 
         self.btn_rescan = QPushButton("↻ Quét mới")
         self.btn_rescan.setToolTip("Quét bổ sung thư mục đơn vị mới vừa chép vào DU_LIEU")
@@ -925,8 +925,8 @@ class MainWindow(QMainWindow):
         self.btn_stop.setMinimumHeight(36)
         self.btn_stop.setEnabled(False)
         self.btn_stop.setStyleSheet(
-            "QPushButton { background-color: #FFE4E6; color: #9F1239; font-weight: bold; border: 1.5px solid #FDA4AF; padding: 0 14px; border-radius: 6px; } "
-            "QPushButton:hover { background-color: #FECDD3; } "
+            "QPushButton { background-color: #FECDD3; color: #881337; font-weight: bold; border: 1.5px solid #FB7185; padding: 0 14px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #FDA4AF; } "
             "QPushButton:disabled { background-color: #FDF2F4; color: #D4A1AA; border-color: #F5D0D6; }"
         )
         self.btn_stop.clicked.connect(self._on_emergency_stop)
@@ -934,7 +934,7 @@ class MainWindow(QMainWindow):
 
         root_layout.addLayout(action_outer)
 
-        # ==== ROW 4 & 5: Splitter — Table Card (Top) + Soft Pastel Live Log Card (Bottom) ====
+        # ==== ROW 4 & 5: Splitter — Table Card (Top) + Soft Pastel Pink Live Log Card (Bottom) ====
         splitter = QSplitter(Qt.Orientation.Vertical)
 
         # --- Table Card (KPI + Instant Search/Filter + Table) ---
@@ -945,13 +945,13 @@ class MainWindow(QMainWindow):
         tc_lay.setSpacing(0)
 
         kpi_bar = QFrame()
-        kpi_bar.setStyleSheet("QFrame { background-color: #F4F7FC; border-bottom: 1px solid #E2E8F4; border-top-left-radius: 7px; border-top-right-radius: 7px; }")
+        kpi_bar.setStyleSheet("QFrame { background-color: #FFF4F8; border-bottom: 1px solid #F3D5DF; border-top-left-radius: 7px; border-top-right-radius: 7px; }")
         kpi_row = QHBoxLayout(kpi_bar)
         kpi_row.setContentsMargins(10, 6, 10, 6)
         kpi_row.setSpacing(8)
 
         self.lbl_stats = QLabel("Sẵn sàng. Chọn chế độ ở thanh trên để bắt đầu.")
-        self.lbl_stats.setStyleSheet("font-weight: bold; color: #2B3E63;")
+        self.lbl_stats.setStyleSheet("font-weight: bold; color: #5B233C;")
         kpi_row.addWidget(self.lbl_stats, 1)
 
         self.ed_table_search = QLineEdit()
@@ -998,20 +998,20 @@ class MainWindow(QMainWindow):
 
         log_hdr = QFrame()
         log_hdr.setStyleSheet(
-            "QFrame { background-color: #EAEFF8; border-bottom: 1px solid #D8E2F0; "
+            "QFrame { background-color: #FCE8F0; border-bottom: 1px solid #EFCBD8; "
             "border-top-left-radius: 7px; border-top-right-radius: 7px; }"
         )
         lh_lay = QHBoxLayout(log_hdr)
         lh_lay.setContentsMargins(10, 5, 8, 5)
         lbl_log_t = QLabel("Nhật ký hoạt động trực tiếp (mật khẩu tự động ẩn)")
-        lbl_log_t.setStyleSheet("color: #2B3E63; font-weight: bold; font-size: 8.5pt;")
+        lbl_log_t.setStyleSheet("color: #5B233C; font-weight: bold; font-size: 8.5pt;")
         lh_lay.addWidget(lbl_log_t)
         lh_lay.addStretch()
 
         log_btn_css = (
-            "QPushButton { background-color: #FFFFFF; color: #334155; border: 1px solid #CBD5E1; "
+            "QPushButton { background-color: #FFFFFF; color: #5B233C; border: 1px solid #EFCBD8; "
             "border-radius: 5px; padding: 2px 9px; font-size: 8pt; } "
-            "QPushButton:hover { background-color: #F1F5FD; border-color: #93B4FD; color: #1E3A8A; }"
+            "QPushButton:hover { background-color: #FDF0F5; border-color: #E879A9; color: #831843; }"
         )
         btn_clear_log = QPushButton("Xóa nhật ký")
         btn_clear_log.setStyleSheet(log_btn_css)
