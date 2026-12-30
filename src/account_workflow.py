@@ -261,7 +261,9 @@ class AccountWorkflowEngine:
         kk_counts: Counter[str] = Counter()
 
         try:
-            resolved_sheet, _ = store.ensure_output_columns(sheet_name, dry_run=dry_run)[0], None
+            resolved_sheet, _header_row, _col_map = store.ensure_output_columns(sheet_name, dry_run=dry_run)
+            if use_secretary:
+                store.sync_existing_commune_passwords(sheet_name=resolved_sheet, dry_run=dry_run)
 
             # ============ PHASE 1: Get temp passwords on Admin Web (CDP 9222) ============
             _, tp_targets = store.fetch_temp_pwd_targets(

@@ -666,6 +666,11 @@ class AccountExcelStore:
                 if retry_failed:
                     if not any(r.web_status in RETRYABLE_TEMP_STATUSES or r.bt_bot_status in RETRYABLE_PASSWORD_STATUSES for r in group):
                         continue
+                else:
+                    if all(r.web_status in SKIP_TEMP_STATUSES for r in group):
+                        continue
+                    if all(r.web_status in RETRYABLE_TEMP_STATUSES for r in group) and any(r.web_status for r in group):
+                        continue
                 first = group[0]
                 targets.append(
                     TempPwdTarget(
@@ -697,6 +702,8 @@ class AccountExcelStore:
                     continue
             else:
                 if all(r.web_status in SKIP_TEMP_STATUSES for r in group):
+                    continue
+                if all(r.web_status in RETRYABLE_TEMP_STATUSES for r in group) and any(r.web_status for r in group):
                     continue
             first = group[0]
             targets.append(
@@ -776,6 +783,53 @@ class AccountExcelStore:
             )
         return resolved_sheet, result
 
+    def sync_existing_commune_passwords(self, sheet_name: Optional[str] = None, dry_run: bool = False) -> int:
+        """Propagate already-completed commune pheduyet passwords & status down to any newly added sibling rows."""
+        resolved_sheet, rows = self.load_rows(sheet_name)
+        done_by_bt: Dict[str, AccountRow] = {}
+        for r in rows:
+            if r.pheduyet_username and r.bt_bot_status in DONE_PASSWORD_STATUSES and r.effective_pheduyet_password:
+                done_by_bt.setdefault(r.pheduyet_username.casefold(), r)
+
+        if not done_by_bt:
+            return 0
+
+        to_fill: List[Tuple[int, AccountRow]] = []
+        for r in rows:
+            if not r.pheduyet_username:
+                continue
+            src = done_by_bt.get(r.pheduyet_username.casefold())
+            if src is None:
+                continue
+            if r.bt_bot_status not in DONE_PASSWORD_STATUSES or not r.pheduyet_password:
+                to_fill.append((r.row_index, src))
+
+        if not to_fill or dry_run:
+            return len(to_fill)
+
+        target_sheet, _header_row, col_map = self.ensure_output_columns(resolved_sheet, dry_run=False)
+        self._ensure_backup()
+        wb = load_workbook(self.excel_path, data_only=False)
+        try:
+            ws = wb[target_sheet]
+            for row_idx, src in to_fill:
+                pwd = src.effective_pheduyet_password
+                if "pheduyet_password" in col_map and pwd:
+                    _set_cell_safe(ws, row_idx, col_map["pheduyet_password"], pwd, force_text=True)
+                if "bt_bot_status" in col_map:
+                    _set_cell_safe(ws, row_idx, col_map["bt_bot_status"], src.bt_bot_status)
+                if "bt_bot_applied_password" in col_map and pwd:
+                    _set_cell_safe(ws, row_idx, col_map["bt_bot_applied_password"], pwd, force_text=True)
+                if "bt_bot_error_note" in col_map:
+                    _set_cell_safe(ws, row_idx, col_map["bt_bot_error_note"], "Đồng bộ MK bí thư cùng xã")
+                if "bt_bot_timestamp" in col_map:
+                    _set_cell_safe(ws, row_idx, col_map["bt_bot_timestamp"], src.bt_bot_timestamp or now_vn_timestamp())
+            self._save_workbook_atomic(wb)
+        finally:
+            wb.close()
+        self._logger.info("Đã đồng bộ MK bí thư cùng xã cho %d dòng mới thêm vào Excel.", len(to_fill))
+        return len(to_fill)
+
     def write_temp_password_outcome(self, outcome: TempPwdOutcome, dry_run: bool = False) -> None:
         """Persist temp password atomically across ALL matching rows (CRITICAL: called BEFORE closing modal!)."""
         if dry_run:
@@ -799,12 +853,13 @@ class AccountExcelStore:
         wb = load_workbook(self.excel_path, data_only=False)
         try:
             ws = wb[target_sheet]
-            # Include all rows matching username in the sheet so commune pheduyet temp passwords propagate 100%
+            # Include all rows matching username in the sheet (respecting dynamic header_row!)
+            data_start = _header_row + 1
             target_rows = set(outcome.row_indices)
             if user_key in col_map and outcome.username:
                 u_cf = outcome.username.strip().casefold()
                 u_col = col_map[user_key]
-                for r in range(3, (ws.max_row or 0) + 1):
+                for r in range(data_start, (ws.max_row or 0) + 1):
                     if _cell_str(ws.cell(row=r, column=u_col).value).casefold() == u_cf:
                         target_rows.add(r)
 
@@ -868,11 +923,12 @@ class AccountExcelStore:
         wb = load_workbook(self.excel_path, data_only=False)
         try:
             ws = wb[target_sheet]
+            data_start = _header_row + 1
             target_rows = set(result.row_indices or [result.row_index])
             if user_key in col_map and result.username:
                 u_cf = result.username.strip().casefold()
                 u_col = col_map[user_key]
-                for r in range(3, (ws.max_row or 0) + 1):
+                for r in range(data_start, (ws.max_row or 0) + 1):
                     if _cell_str(ws.cell(row=r, column=u_col).value).casefold() == u_cf:
                         target_rows.add(r)
 

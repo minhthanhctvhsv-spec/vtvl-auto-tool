@@ -593,6 +593,8 @@ class MainWindow(QMainWindow):
         self.bar_mode1.setVisible(is_m1)
         self.bar_mode2.setVisible(is_m2)
         self.bar_mode3.setVisible(is_m3)
+        # In Mode 3, '1. Kiểm tra Excel & Đối soát' is already on the primary action bar -> hide duplicate button in Card A
+        self.btn_match_now.setVisible(is_m1)
 
         if is_m1:
             self._configure_account_table_headers()
@@ -620,6 +622,17 @@ class MainWindow(QMainWindow):
         self._collect_config()
         mode_txt = "CÓ dùng TK Bí thư (Web + App)" if checked else "KHÔNG dùng TK Bí thư (chỉ Desktop App, 2 dòng)"
         self.bridge.log_signal.emit("INFO", f"[Cấu hình] Đã chuyển sang: {mode_txt}.")
+        if self._current_mode == AppMode.ACCOUNT_SETUP:
+            self._reload_account_excel_table()
+        else:
+            # Invalidate cached pre-validated units so 2-line vs 3-line validation is always enforced!
+            if self._validated_units:
+                self._validated_units.clear()
+                self._preview_issues.clear()
+                self._update_queue_selection_buttons()
+                self.lbl_stats.setText(
+                    f"Đã đổi chế độ ({mode_txt}). Bấm '1. Xem trước & Kiểm tra hàng đợi' để xác nhận lại đầu vào."
+                )
 
     def _pick_dir(self, line_edit: QLineEdit, title: str) -> None:
         chosen = QFileDialog.getExistingDirectory(self, title, line_edit.text() or str(get_app_base_dir()))
@@ -913,6 +926,9 @@ class MainWindow(QMainWindow):
                     dry_run=cfg.dry_run_accounts,
                 )
                 self.bridge.account_op_done_signal.emit(True, f"Hoàn tất Tự dò TK (F/K): đã xử lý {len(res)} dòng.")
+            except EmergencyStopError as exc:
+                logger.warning(str(exc))
+                self.bridge.account_op_done_signal.emit(False, str(exc))
             except Exception as exc:
                 logger.error("Lỗi Tự dò TK: %s", exc)
                 self.bridge.account_op_done_signal.emit(False, str(exc))
@@ -949,6 +965,9 @@ class MainWindow(QMainWindow):
                     dry_run=cfg.dry_run_accounts,
                 )
                 self.bridge.account_op_done_signal.emit(True, f"Hoàn tất Lấy Mã cơ quan (/to-chuc): {counts}")
+            except EmergencyStopError as exc:
+                logger.warning(str(exc))
+                self.bridge.account_op_done_signal.emit(False, str(exc))
             except Exception as exc:
                 logger.error("Lỗi Lấy Mã cơ quan: %s", exc)
                 self.bridge.account_op_done_signal.emit(False, str(exc))
@@ -1067,12 +1086,6 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        self._account_engine = AccountWorkflowEngine(
-            config=cfg,
-            logger=logger,
-            masker=get_secret_masker(),
-            on_status=self.bridge.status_label_signal.emit,
-        )
         self._engine = WorkflowEngine(
             config=cfg,
             state_manager=self._state_manager,
@@ -1082,6 +1095,13 @@ class MainWindow(QMainWindow):
             on_state_changed=self.bridge.state_signal.emit,
             on_queue_changed=self.bridge.queue_signal.emit,
             on_engine_stopped=None,  # Managed by full-pipeline wrapper
+        )
+        self._account_engine = AccountWorkflowEngine(
+            config=cfg,
+            logger=logger,
+            desktop_driver=self._engine.desktop_driver,
+            masker=get_secret_masker(),
+            on_status=self.bridge.status_label_signal.emit,
         )
 
         self._set_controls_running(True)

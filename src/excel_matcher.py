@@ -155,34 +155,8 @@ def reconcile_accounts_with_excels(
 
         used_codes.add(code)
 
-        missing_creds_reasons: List[str] = []
-        if not kk_user:
-            missing_creds_reasons.append("thiếu TK nhập liệu")
-        if not kk_pwd:
-            missing_creds_reasons.append("thiếu MK nhập liệu")
-        if use_secretary:
-            if not bt_user:
-                missing_creds_reasons.append("thiếu TK bí thư")
-            if not bt_pwd:
-                missing_creds_reasons.append("thiếu MK bí thư")
-
-        if missing_creds_reasons:
-            report.missing_credentials.append(
-                MatchItem(
-                    status=MatchStatus.MISSING_CREDENTIALS,
-                    row_index=row.row_index,
-                    ward=row.ward,
-                    unit_name=row.unit_name,
-                    doc_code=code,
-                    kekhai_username=kk_user,
-                    kekhai_password=kk_pwd,
-                    pheduyet_username=bt_user,
-                    pheduyet_password=bt_pwd,
-                    note="Thiếu thông tin đăng nhập: " + ", ".join(missing_creds_reasons),
-                )
-            )
-            continue
-
+        # Always check file presence & duplicates FIRST so users in Mode 3 can validate their
+        # unordered .xlsx folder EVEN BEFORE running Phase 1–2 to fetch/change passwords!
         matched_files = by_code.get(code, [])
         if len(matched_files) == 0:
             report.missing_excel.append(
@@ -212,6 +186,37 @@ def reconcile_accounts_with_excels(
                     excel_files=[str(p) for p in matched_files],
                     note=f"Phát hiện {len(matched_files)} file .xlsx trùng mã '{code}': "
                     + ", ".join(p.name for p in matched_files[:4]),
+                )
+            )
+            continue
+
+        missing_creds_reasons: List[str] = []
+        if not kk_user:
+            missing_creds_reasons.append("thiếu TK nhập liệu")
+        if not kk_pwd:
+            missing_creds_reasons.append("thiếu MK nhập liệu")
+        if use_secretary:
+            if not bt_user:
+                missing_creds_reasons.append("thiếu TK bí thư")
+            if not bt_pwd:
+                missing_creds_reasons.append("thiếu MK bí thư")
+
+        if missing_creds_reasons:
+            report.missing_credentials.append(
+                MatchItem(
+                    status=MatchStatus.MISSING_CREDENTIALS,
+                    row_index=row.row_index,
+                    ward=row.ward,
+                    unit_name=row.unit_name,
+                    doc_code=code,
+                    kekhai_username=kk_user,
+                    kekhai_password=kk_pwd,
+                    pheduyet_username=bt_user,
+                    pheduyet_password=bt_pwd,
+                    excel_files=[str(matched_files[0])],
+                    note=f"Đã khớp file '{matched_files[0].name}', chờ TK/MK ("
+                    + ", ".join(missing_creds_reasons)
+                    + ") — chạy Chế độ 1 hoặc Toàn trình để lấy/đổi MK.",
                 )
             )
             continue

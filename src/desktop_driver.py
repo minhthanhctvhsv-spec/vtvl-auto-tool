@@ -733,15 +733,18 @@ class VTVLDesktopDriver:
                 continue
         return None
 
-    def _get_login_edits(self) -> Tuple[Optional[UIAWrapper], Optional[UIAWrapper]]:
-        """Return (username_edit, password_edit), preferring exact AutomationIds vtvl-u / vtvl-p."""
+    def _get_login_edits(self, allow_fallback: bool = True) -> Tuple[Optional[UIAWrapper], Optional[UIAWrapper]]:
+        """Return (username_edit, password_edit), preferring exact AutomationIds vtvl-u / vtvl-p.
+        Only falls back to `_visible_edits()` when the 'Đăng nhập' button is actually visible (never on Dashboard!).
+        """
         u_edit = self._find_by_automation_id("vtvl-u", "Edit")
         p_edit = self._find_by_automation_id("vtvl-p", "Edit")
         if u_edit is not None and p_edit is not None:
             return u_edit, p_edit
-        edits = self._visible_edits()
-        if len(edits) >= 2:
-            return edits[-2], edits[-1]
+        if allow_fallback and self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=0.1) is not None:
+            edits = self._visible_edits()
+            if len(edits) >= 2:
+                return edits[-2], edits[-1]
         return None, None
 
     def _is_on_login_screen(self) -> bool:
@@ -2002,9 +2005,11 @@ class VTVLDesktopDriver:
     )
 
     def _detect_auth_screen(self) -> DesktopAuthScreen:
-        """Classify Desktop App screen cleanly during password-change automation."""
+        """Classify Desktop App screen cleanly during password-change automation.
+        Strict priority avoids misclassifying Dashboard pages that contain 2+ Edit controls as LOGIN!
+        """
         self.ensure_app_connected()
-        # 1. Force-change-password overlay (highest priority)
+        # 1. Force-change-password overlay (exact AutomationIds, highest priority)
         if (
             self._find_by_automation_id("vtvl-cur", "Edit") is not None
             or self._find_by_automation_id("vtvl-new", "Edit") is not None
@@ -2012,9 +2017,10 @@ class VTVLDesktopDriver:
         ):
             return DesktopAuthScreen.FORCE_CHANGE_PASSWORD
 
-        # 2. Login form inputs (vtvl-u / vtvl-p)
-        u_edit, p_edit = self._get_login_edits()
-        if u_edit is not None and p_edit is not None:
+        # 2. Exact Login form inputs (exact AutomationIds vtvl-u & vtvl-p ONLY — no fallback before Dashboard!)
+        u_exact = self._find_by_automation_id("vtvl-u", "Edit")
+        p_exact = self._find_by_automation_id("vtvl-p", "Edit")
+        if u_exact is not None and p_exact is not None:
             return DesktopAuthScreen.LOGIN
 
         # 3. Dashboard (account chip, sidebar, or 'Vào làm việc')
@@ -2025,11 +2031,14 @@ class VTVLDesktopDriver:
         ):
             return DesktopAuthScreen.DASHBOARD
 
-        # 4. Locked screen or logged-out splash
+        # 4. Locked screen or logged-out splash / fallback Login form
         txt_low = self._collect_texts().lower()
         if "màn khóa" in txt_low or "mở khóa" in txt_low:
             return DesktopAuthScreen.LOCKED
         if "đã đăng xuất" in txt_low or self._find_by_type("Button", ["Đăng nhập lại"], exact=True, timeout_sec=0.1) is not None:
+            return DesktopAuthScreen.LOGIN
+        u_fb, p_fb = self._get_login_edits(allow_fallback=True)
+        if u_fb is not None and p_fb is not None:
             return DesktopAuthScreen.LOGIN
         return DesktopAuthScreen.UNKNOWN
 

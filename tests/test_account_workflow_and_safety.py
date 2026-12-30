@@ -227,6 +227,22 @@ def test_admin_web_auto_launch_and_wait_login(monkeypatch):
     # Wait-for-login: starts on login page, transitions to logged-in after 1 poll -> resumes cleanly!
     login_states = iter([True, True, False, False])
     drv._is_login_page = lambda: next(login_states, False)
+    fake_page.is_closed.return_value = False
     monkeypatch.setattr(awd.time, "sleep", lambda _s: None)
     drv._wait_for_admin_login_if_needed(wait_login_sec=10)
+
+
+def test_detect_auth_screen_dashboard_with_2_edits_never_misclassified_as_login():
+    """CRITICAL regression test: Dashboard with 2 visible Edit controls MUST return DASHBOARD, NOT LOGIN!"""
+    drv = VTVLDesktopDriver(RunConfig(), logging.getLogger("test_auth_screen"))
+    drv.ensure_app_connected = MagicMock()
+    drv._find_by_automation_id = MagicMock(return_value=None)  # No vtvl-cur/new/re or vtvl-u/p
+    drv._visible_edits = MagicMock(return_value=[MagicMock(), MagicMock()])  # 2 dashboard search inputs!
+    drv._find_by_type = MagicMock(
+        side_effect=lambda ct, texts, exact=False, timeout_sec=0.1: (
+            MagicMock() if texts == ["Tài khoản"] else None
+        )
+    )
+    assert drv._detect_auth_screen() == DesktopAuthScreen.DASHBOARD
+
 

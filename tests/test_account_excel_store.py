@@ -164,3 +164,54 @@ def test_legacy_aa_schema_full_compatibility(tmp_path: Path):
     assert ws_after.cell(row=3, column=24).value == "SUCCESS"
     assert ws_after.cell(row=3, column=9).value == "MatKhauMau@2026#"
     wb_after.close()
+
+
+def test_row1_header_propagation_and_new_sibling_commune_backfill(tmp_path: Path):
+    """Ensure Row-1 header sheets (data starting at row 2) propagate cleanly AND new rows inherit done commune pwd."""
+    xlsx = tmp_path / "row1_headers.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "DS"
+    ws.append(["STT", "Xã, phường", "Đơn vị", "Mã hồ sơ", "Tên tk đơn vị", "MK đơn vị", "TK bí thư", "MK bí thư", "Mật khẩu mới"])
+    ws.append([1, "Xã Mẫu D", "ĐV 1", "CP-T01X00010.00.U001", "kekhai_d_1", "", "pheduyet_d", "", "MatKhauMau@2026#"])
+    ws.append([2, "Xã Mẫu D", "ĐV 2", "CP-T01X00010.00.U002", "kekhai_d_2", "", "pheduyet_d", "", "MatKhauMau@2026#"])
+    wb.save(xlsx)
+    wb.close()
+
+    store = AccountExcelStore(xlsx, create_backup=False)
+    store.write_password_change_result(
+        PasswordChangeResult(
+            row_index=2,
+            row_indices=[2],
+            sheet_name="DS",
+            username="pheduyet_d",
+            account_type="pheduyet",
+            status=AccountProcessStatus.SUCCESS,
+            applied_password="MatKhauMau@2026#!",
+            error_note="OK",
+        )
+    )
+    # Row 2 AND Row 3 MUST BOTH be updated (even with Row-1 headers!)
+    _, rows = store.load_rows()
+    assert rows[0].row_index == 2 and rows[0].pheduyet_password == "MatKhauMau@2026#!"
+    assert rows[1].row_index == 3 and rows[1].pheduyet_password == "MatKhauMau@2026#!"
+
+    # Now append a 3rd unit in same commune WITHOUT pheduyet password -> sync_existing_commune_passwords fills it!
+    wb2 = load_workbook(xlsx)
+    ws2 = wb2["DS"]
+    ws2.cell(row=4, column=1, value=3)
+    ws2.cell(row=4, column=2, value="Xã Mẫu D")
+    ws2.cell(row=4, column=3, value="ĐV 3 mới thêm")
+    ws2.cell(row=4, column=4, value="CP-T01X00010.00.U003")
+    ws2.cell(row=4, column=5, value="kekhai_d_3")
+    ws2.cell(row=4, column=7, value="pheduyet_d")
+    ws2.cell(row=4, column=9, value="MatKhauMau@2026#")
+    wb2.save(xlsx)
+    wb2.close()
+
+    synced = store.sync_existing_commune_passwords()
+    assert synced == 1
+    _, rows_after = store.load_rows()
+    assert rows_after[2].pheduyet_password == "MatKhauMau@2026#!"
+    assert rows_after[2].bt_bot_status == "SUCCESS"
+

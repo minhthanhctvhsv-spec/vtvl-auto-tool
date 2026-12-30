@@ -68,6 +68,7 @@ def test_reconcile_and_materialize_all_cases(tmp_path: Path):
     _touch_dummy_xlsx(src_dir / "nested" / "Mau_CP-T01X00001.00.U003_TTDVTH.xlsx")
     _touch_dummy_xlsx(src_dir / "sub1" / "Mau_CP-T01X00001.00.U005_v1.xlsx")
     _touch_dummy_xlsx(src_dir / "sub2" / "Mau_CP-T01X00001.00.U005_v2.xlsx")
+    _touch_dummy_xlsx(src_dir / "Mau_CP-T01X00001.00.U007_ThieuMK.xlsx")
     _touch_dummy_xlsx(src_dir / "Mau_CP-T01X99999.00.U099_Du.xlsx")
     _touch_dummy_xlsx(src_dir / "khong_co_ma_don_vi.xlsx")
     # Ignored junk files (MUST NOT trigger duplicate or extra!)
@@ -82,6 +83,7 @@ def test_reconcile_and_materialize_all_cases(tmp_path: Path):
     assert len(report.duplicate_excel) == 1
     assert len(report.missing_doc_code) == 1
     assert len(report.missing_credentials) == 1
+    assert report.missing_credentials[0].excel_files  # matched file recorded even while waiting for pwd!
     assert len(report.extra_excel) == 1
     assert len(report.no_code_excel) == 1
 

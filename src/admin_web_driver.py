@@ -585,11 +585,18 @@ class AdminWebDriver:
         while time.monotonic() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
-            if not self._is_login_page():
-                self._page.wait_for_timeout(1200)
+            try:
+                if self._page is None or self._page.is_closed():
+                    raise NotLoggedInError("Cửa sổ Chrome Quản trị đã bị đóng trước khi hoàn tất đăng nhập.")
                 if not self._is_login_page():
-                    self._logger.info("[Admin Web] Đã xác nhận đăng nhập quản trị thành công -> tự động chạy tiếp!")
-                    return
+                    self._page.wait_for_timeout(1200)
+                    if not self._page.is_closed() and not self._is_login_page():
+                        self._logger.info("[Admin Web] Đã xác nhận đăng nhập quản trị thành công -> tự động chạy tiếp!")
+                        return
+            except NotLoggedInError:
+                raise
+            except Exception as exc:
+                raise NotLoggedInError(f"Mất kết nối tới cửa sổ Chrome Quản trị khi chờ đăng nhập: {exc}") from exc
             time.sleep(1.0)
         raise NotLoggedInError(
             f"Quá thời gian chờ ({wait_login_sec}s) đăng nhập tài khoản quản trị trên Chrome Quản trị."
