@@ -17,11 +17,13 @@ class QueueManager:
         expected_period: str,
         state_manager: StateManager,
         stability_seconds: int = 8,
+        require_secretary: bool = True,
     ):
         self.data_root = resolve_data_root(data_root_dir)
         self.expected_period = expected_period
         self.state_manager = state_manager
         self.stability_seconds = max(1, int(stability_seconds))
+        self.require_secretary = require_secretary
 
         self._lock = threading.RLock()
         self._queue: Deque[UnitInput] = deque()
@@ -126,7 +128,11 @@ class QueueManager:
                 # Folder is stable (or manually forced) -> validate strictly
                 self._pending_stability.pop(folder.name, None)
                 try:
-                    unit = validate_unit_folder(folder, expected_period=self.expected_period)
+                    unit = validate_unit_folder(
+                        folder,
+                        expected_period=self.expected_period,
+                        require_secretary=self.require_secretary,
+                    )
                     code_key = unit.unit_code.upper()
                     if code_key in self._known_unit_codes:
                         issues.append(

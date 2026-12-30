@@ -124,6 +124,7 @@ class StateManager:
 
     def ensure_unit(self, unit: UnitInput) -> UnitState:
         with self._lock:
+            sec_user = unit.secretary_creds.username if unit.secretary_creds else "(Không dùng TK Bí thư)"
             existing = self._states.get(unit.unit_code)
             if existing is None:
                 st = UnitState(
@@ -133,7 +134,7 @@ class StateManager:
                     unit_name=unit.excel_meta.unit_name,
                     excel_file=unit.excel_meta.file_name,
                     excel_period=unit.excel_meta.period_text,
-                    secretary_user=unit.secretary_creds.username,
+                    secretary_user=sec_user,
                     unit_user=unit.unit_creds.username,
                     overall_status=UnitStatus.PENDING.value,
                     updated_at=now_str(),
@@ -147,7 +148,7 @@ class StateManager:
             existing.unit_name = unit.excel_meta.unit_name
             existing.excel_file = unit.excel_meta.file_name
             existing.excel_period = unit.excel_meta.period_text
-            existing.secretary_user = unit.secretary_creds.username
+            existing.secretary_user = sec_user
             existing.unit_user = unit.unit_creds.username
             existing.updated_at = now_str()
             self.save()

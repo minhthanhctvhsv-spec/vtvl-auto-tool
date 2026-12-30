@@ -333,3 +333,39 @@ def test_manual_half_done_resume_and_server_sync_safety_guard(tmp_path: Path):
     assert "step7:CP-T01X09952.00.U002" in desk2.calls
     assert "step8:CP-T01X09952.00.U002" in desk2.calls
     assert sm.get("CP-T01X09952.00.U002").overall_status == UnitStatus.COMPLETED.value
+
+
+def test_desktop_only_mode_skips_all_web_steps_never_opens_browser(tmp_path: Path):
+    data_dir = tmp_path / "DU_LIEU"
+    rep_dir = tmp_path / "BAO_CAO"
+    f1 = create_unit_folder(data_dir, "DON_VI_001", unit_code="CP-T01X09952.00.U001", excel_name="U001.xlsx")
+    # Convert to 2-line desktop-only format
+    (f1 / "thong_tin.txt").write_text("dv_u1 | dv_p1\nCP-T01X09952.00.U001\n", encoding="utf-8")
+
+    cfg = RunConfig(
+        data_root_dir=str(data_dir),
+        report_root_dir=str(rep_dir),
+        retry_delay_sec=1,
+        use_secretary_account=False,
+    )
+    rm = ReportManager(str(rep_dir))
+    sm = StateManager(rm.state_file)
+    qm = QueueManager(str(data_dir), cfg.period_label, sm, stability_seconds=1, require_secretary=False)
+    logger = setup_logger(rm.log_file)
+
+    web = FakeWebDriver()
+    desk = FakeDesktopDriver()
+    engine = WorkflowEngine(cfg, sm, rm, qm, logger, web_driver=web, desktop_driver=desk)
+
+    assert engine.run_all() is True
+    assert web.calls == []  # Web browser was NEVER called!
+    assert "step3:CP-T01X09952.00.U001:preserve=False" in desk.calls
+    assert "step5:CP-T01X09952.00.U001" in desk.calls
+    assert "step6:CP-T01X09952.00.U001" in desk.calls
+    assert "step8:CP-T01X09952.00.U001" in desk.calls
+    st = sm.get("CP-T01X09952.00.U001")
+    assert st.overall_status == UnitStatus.COMPLETED.value
+    assert "không dùng TK Bí thư" in st.status_return
+    assert "không dùng TK Bí thư" in st.status_approve
+    assert "chỉ nhập liệu trên App" in st.status_package
+    assert st.receipt_number == "BN-U001"

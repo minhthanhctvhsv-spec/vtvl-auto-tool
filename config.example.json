@@ -16,5 +16,6 @@
   "folder_stability_sec": 8,
   "headless_web": false,
   "use_installed_chrome": true,
-  "continue_on_unit_error": true
+  "continue_on_unit_error": true,
+  "use_secretary_account": true
 }

@@ -262,3 +262,19 @@ def test_excel_col_c_same_unit_variants_and_empty_col_c_fallback(tmp_path: Path)
     )
     u_empty = validate_unit_folder(f_empty)
     assert u_empty.excel_meta.unit_name == "Trung tam Dich vu Tong hop"
+
+
+def test_desktop_only_mode_requires_2_lines_without_secretary(tmp_path: Path):
+    folder = create_unit_folder(tmp_path, "DON_VI_NO_SEC", unit_code="CP-T01X09952.00.U003")
+    txt_file = folder / "thong_tin.txt"
+
+    # With require_secretary=False, a 3-line file MUST be rejected!
+    with pytest.raises(ValueError, match="ĐÚNG 2 dòng"):
+        validate_unit_folder(folder, require_secretary=False)
+
+    # Rewrite to 2 lines (TK|MK nhập liệu + ma_don_vi) -> MUST pass cleanly!
+    txt_file.write_text("donvi_user | donvi_pass\nCP-T01X09952.00.U003\n", encoding="utf-8")
+    u = validate_unit_folder(folder, require_secretary=False)
+    assert u.secretary_creds is None
+    assert u.unit_creds.username == "donvi_user"
+    assert u.unit_code == "CP-T01X09952.00.U003"

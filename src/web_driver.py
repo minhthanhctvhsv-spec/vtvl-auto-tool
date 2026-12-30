@@ -531,6 +531,12 @@ class VTVLWebDriver:
                 timeout_ms=8000,
             )
             if not sub_ret_btn or sub_ret_btn.is_disabled():
+                ret_low = self._safe_body_text().lower()
+                if "không có gói nào bị cấp trên trả lại" in ret_low and "đã phê duyệt" in row_low:
+                    raise AutomationError(
+                        f"Đơn vị '{unit.unit_code}' ({ui_version}) đã ở trạng thái 'Đã phê duyệt' và xã hiện KHÔNG có gói nào bị cấp trên trả lại (gói đã gửi lên cấp trên).",
+                        step=step,
+                    )
                 raise AutomationError(
                     f"Không tìm thấy nút trả lại khả dụng cho đơn vị '{unit.unit_code}' cả trên Hàng chờ phê duyệt và Gói hồ sơ bị trả lại.",
                     step=step,

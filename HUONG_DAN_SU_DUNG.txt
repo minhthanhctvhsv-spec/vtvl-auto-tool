@@ -1,5 +1,5 @@
 =======================================================================
-  VTVL AUTO TOOL v1.1.0 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v1.1.1 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON)
@@ -20,10 +20,17 @@
        ├── thong_tin.txt
        └── ...
 
-   NỘI DUNG FILE .txt (ĐÚNG 3 DÒNG, KHÔNG THỪA KHÔNG THIẾU):
-     Dòng 1: TK_bi_thu | MK_bi_thu
-     Dòng 2: TK_nhap_lieu_don_vi | MK_nhap_lieu_don_vi
-     Dòng 3: ma_don_vi
+   NỘI DUNG FILE .txt:
+   * Khi TÍCH "Dùng TK Bí thư (chạy Web)" (mặc định — chạy đủ 10 bước Web + App):
+     ĐÚNG 3 DÒNG:
+       Dòng 1: TK_bi_thu | MK_bi_thu
+       Dòng 2: TK_nhap_lieu_don_vi | MK_nhap_lieu_don_vi
+       Dòng 3: ma_don_vi
+
+   * Khi BỎ TÍCH "Dùng TK Bí thư (chạy Web)" (chỉ nhập liệu & giao nộp trên App, không mở Web):
+     ĐÚNG 2 DÒNG:
+       Dòng 1: TK_nhap_lieu_don_vi | MK_nhap_lieu_don_vi
+       Dòng 2: ma_don_vi
 
    Ví dụ:
      pheduyet_xa_mau | MatKhauBiThu123

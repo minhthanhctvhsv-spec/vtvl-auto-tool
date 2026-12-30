@@ -36,7 +36,7 @@ class UnitInput:
     folder_path: str
     folder_name: str
     unit_code: str
-    secretary_creds: Credentials
+    secretary_creds: Optional[Credentials]
     unit_creds: Credentials
     excel_meta: ExcelMetadata
 
@@ -108,6 +108,7 @@ class RunConfig:
     headless_web: bool = False
     use_installed_chrome: bool = True
     continue_on_unit_error: bool = True
+    use_secretary_account: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

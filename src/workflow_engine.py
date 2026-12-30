@@ -211,6 +211,7 @@ class WorkflowEngine:
                 units, issues = validate_all_folders(
                     self.config.data_root_dir,
                     expected_period=self.config.period_label,
+                    require_secretary=self.config.use_secretary_account,
                 )
                 if issues:
                     preflight_issues = issues
@@ -537,11 +538,14 @@ class WorkflowEngine:
         self.logger.info(f"================ HOÀN THÀNH ĐƠN VỊ: {unit.unit_code} ================")
 
     def _execute_step(self, step: WorkflowStep, unit: UnitInput, st: UnitState) -> None:
+        use_web = bool(self.config.use_secretary_account and unit.secretary_creds is not None)
+
         if step == WorkflowStep.STEP_1_VALIDATE:
             # Re-verify folder & Excel right before touching external systems
             fresh = validate_unit_folder(
                 path_obj := __import__("pathlib").Path(unit.folder_path),
                 expected_period=self.config.period_label,
+                require_secretary=self.config.use_secretary_account,
             )
             if fresh.unit_code != unit.unit_code:
                 raise AutomationError(
@@ -557,6 +561,16 @@ class WorkflowEngine:
             )
 
         elif step == WorkflowStep.STEP_2_WEB_RETURN:
+            if not use_web:
+                self.logger.info(
+                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 2 (không mở Web), chuyển thẳng sang Desktop App."
+                )
+                self.state_manager.mark_step_completed(
+                    unit.unit_code,
+                    step,
+                    status_return="Bỏ qua (không dùng TK Bí thư)",
+                )
+                return
             res = self._run_with_transient_retries(
                 step,
                 unit,
@@ -635,6 +649,16 @@ class WorkflowEngine:
             )
 
         elif step == WorkflowStep.STEP_9_WEB_APPROVE:
+            if not use_web:
+                self.logger.info(
+                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 9 (không mở Web)."
+                )
+                self.state_manager.mark_step_completed(
+                    unit.unit_code,
+                    step,
+                    status_approve="Bỏ qua (không dùng TK Bí thư)",
+                )
+                return
             res = self._run_with_transient_retries(
                 step,
                 unit,
@@ -649,6 +673,16 @@ class WorkflowEngine:
             )
 
         elif step == WorkflowStep.STEP_10_WEB_PACKAGE:
+            if not use_web:
+                self.logger.info(
+                    f"[{unit.unit_code}] Chế độ không dùng TK Bí thư -> bỏ qua Bước 10 (chỉ nhập liệu & giao nộp trên App)."
+                )
+                self.state_manager.mark_step_completed(
+                    unit.unit_code,
+                    step,
+                    status_package="Bỏ qua (chỉ nhập liệu trên App)",
+                )
+                return
             res = self._run_with_transient_retries(
                 step,
                 unit,

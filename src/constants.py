@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 
 APP_TITLE = "VTVL Auto Tool — Tự động hóa xử lý hồ sơ kê khai VTVL"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "minhthanhctvhsv-spec/vtvl-auto-tool"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 

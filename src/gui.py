@@ -157,9 +157,15 @@ class MainWindow(QMainWindow):
         right_form.addRow("Tham số ổn định:", nums_row)
 
         opts_row = QHBoxLayout()
+        self.chk_use_secretary = QCheckBox("Dùng TK Bí thư (chạy Web)")
+        self.chk_use_secretary.setToolTip(
+            "Tích (mặc định): file .txt gồm 3 dòng (TK|MK Bí thư, TK|MK nhập liệu, Mã đơn vị) -> chạy đủ 10 bước Web + App.\n"
+            "Bỏ tích: file .txt gồm 2 dòng (TK|MK nhập liệu, Mã đơn vị) -> chỉ nhập liệu & giao nộp trên Desktop App, không mở Web."
+        )
         self.chk_chrome = QCheckBox("Dùng Google Chrome cài sẵn")
         self.chk_headless = QCheckBox("Chạy ẩn trình duyệt Web")
         self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → ghi log, chuyển đơn vị khác")
+        opts_row.addWidget(self.chk_use_secretary)
         opts_row.addWidget(self.chk_chrome)
         opts_row.addWidget(self.chk_headless)
         opts_row.addWidget(self.chk_continue_on_error)
@@ -321,6 +327,7 @@ class MainWindow(QMainWindow):
         self.sp_timeout.setValue(self.config.action_timeout_sec)
         self.sp_stability.setValue(self.config.folder_stability_sec)
         self.sp_cdp.setValue(self.config.cdp_port)
+        self.chk_use_secretary.setChecked(self.config.use_secretary_account)
         self.chk_chrome.setChecked(self.config.use_installed_chrome)
         self.chk_headless.setChecked(self.config.headless_web)
         self.chk_continue_on_error.setChecked(self.config.continue_on_unit_error)
@@ -341,6 +348,7 @@ class MainWindow(QMainWindow):
             headless_web=self.chk_headless.isChecked(),
             use_installed_chrome=self.chk_chrome.isChecked(),
             continue_on_unit_error=self.chk_continue_on_error.isChecked(),
+            use_secretary_account=self.chk_use_secretary.isChecked(),
         )
         self.config = cfg
         save_config(cfg)
@@ -358,6 +366,7 @@ class MainWindow(QMainWindow):
             cfg.period_label,
             self._state_manager,
             stability_seconds=cfg.folder_stability_sec,
+            require_secretary=cfg.use_secretary_account,
         )
 
     def _on_preview_queue(self) -> None:
@@ -376,8 +385,13 @@ class MainWindow(QMainWindow):
 
         def _worker():
             try:
-                logger.info(f"Đang quét và kiểm tra toàn bộ thư mục con tại: {cfg.data_root_dir}")
-                valid_units, issues = validate_all_folders(cfg.data_root_dir, expected_period=cfg.period_label)
+                mode_lbl = "3 dòng (có TK Bí thư + Web)" if cfg.use_secretary_account else "2 dòng (chỉ nhập liệu Desktop App, không mở Web)"
+                logger.info(f"Đang quét và kiểm tra toàn bộ thư mục con tại: {cfg.data_root_dir} [Chế độ: {mode_lbl}]")
+                valid_units, issues = validate_all_folders(
+                    cfg.data_root_dir,
+                    expected_period=cfg.period_label,
+                    require_secretary=cfg.use_secretary_account,
+                )
                 for u in valid_units:
                     self._state_manager.ensure_unit(u)
                 self.bridge.preview_done_signal.emit(valid_units, issues)
@@ -650,18 +664,29 @@ class MainWindow(QMainWindow):
 
         # Let user choose: auto-resume from failed/pending step (default), reset from Step 1,
         # OR start directly from any specific step (for units half-done manually by hand!).
-        start_modes = [
-            ("Tự động tiếp tục từ bước dở dang (Mặc định)", None),
-            ("Bước 1: Chạy lại từ đầu (làm mới toàn bộ)", WorkflowStep.STEP_1_VALIDATE),
-            ("Bước 2: Trả hồ sơ trên Web (Bí thư)", WorkflowStep.STEP_2_WEB_RETURN),
-            ("Bước 3: Đăng nhập & Đồng bộ Desktop App (đã tự trả hồ sơ Web)", WorkflowStep.STEP_3_DESKTOP_LOGIN),
-            ("Bước 5: Xóa dữ liệu cũ → Nhập Excel → Nộp → Duyệt → Đóng gói", WorkflowStep.STEP_5_DESKTOP_DELETE),
-            ("Bước 6: Nhập file Excel → Kiểm tra → Nộp → Duyệt → Đóng gói (đã tự xóa dữ liệu cũ)", WorkflowStep.STEP_6_DESKTOP_IMPORT),
-            ("Bước 7: Kiểm tra dữ liệu → Nộp → Duyệt → Đóng gói (đã tự nhập Excel)", WorkflowStep.STEP_7_DESKTOP_VERIFY),
-            ("Bước 8: Giao nộp hồ sơ → Duyệt → Đóng gói (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
-            ("Bước 9: Phê duyệt trên Web → Đóng gói (đã tự giao nộp xong trên App)", WorkflowStep.STEP_9_WEB_APPROVE),
-            ("Bước 10: Chỉ kiểm tra đủ đơn vị & Đóng gói (đã tự phê duyệt)", WorkflowStep.STEP_10_WEB_PACKAGE),
-        ]
+        if cfg.use_secretary_account:
+            start_modes = [
+                ("Tự động tiếp tục từ bước dở dang (Mặc định)", None),
+                ("Bước 1: Chạy lại từ đầu (làm mới toàn bộ)", WorkflowStep.STEP_1_VALIDATE),
+                ("Bước 2: Trả hồ sơ trên Web (Bí thư)", WorkflowStep.STEP_2_WEB_RETURN),
+                ("Bước 3: Đăng nhập & Đồng bộ Desktop App (đã tự trả hồ sơ Web)", WorkflowStep.STEP_3_DESKTOP_LOGIN),
+                ("Bước 5: Xóa dữ liệu cũ → Nhập Excel → Nộp → Duyệt → Đóng gói", WorkflowStep.STEP_5_DESKTOP_DELETE),
+                ("Bước 6: Nhập file Excel → Kiểm tra → Nộp → Duyệt → Đóng gói (đã tự xóa dữ liệu cũ)", WorkflowStep.STEP_6_DESKTOP_IMPORT),
+                ("Bước 7: Kiểm tra dữ liệu → Nộp → Duyệt → Đóng gói (đã tự nhập Excel)", WorkflowStep.STEP_7_DESKTOP_VERIFY),
+                ("Bước 8: Giao nộp hồ sơ → Duyệt → Đóng gói (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
+                ("Bước 9: Phê duyệt trên Web → Đóng gói (đã tự giao nộp xong trên App)", WorkflowStep.STEP_9_WEB_APPROVE),
+                ("Bước 10: Chỉ kiểm tra đủ đơn vị & Đóng gói (đã tự phê duyệt)", WorkflowStep.STEP_10_WEB_PACKAGE),
+            ]
+        else:
+            start_modes = [
+                ("Tự động tiếp tục từ bước dở dang (Mặc định — chỉ Desktop App)", None),
+                ("Bước 1: Chạy lại từ đầu trên App (Bước 1 → 3 → 4 → 5 → 6 → 7 → 8)", WorkflowStep.STEP_1_VALIDATE),
+                ("Bước 3: Đăng nhập & Đồng bộ Desktop App", WorkflowStep.STEP_3_DESKTOP_LOGIN),
+                ("Bước 5: Xóa dữ liệu cũ → Nhập Excel → Kiểm tra → Giao nộp", WorkflowStep.STEP_5_DESKTOP_DELETE),
+                ("Bước 6: Nhập file Excel → Kiểm tra → Giao nộp (đã tự xóa dữ liệu cũ)", WorkflowStep.STEP_6_DESKTOP_IMPORT),
+                ("Bước 7: Kiểm tra dữ liệu → Giao nộp (đã tự nhập Excel)", WorkflowStep.STEP_7_DESKTOP_VERIFY),
+                ("Bước 8: Chỉ Giao nộp hồ sơ (đã tự kiểm tra)", WorkflowStep.STEP_8_DESKTOP_SUBMIT),
+            ]
         labels = [m[0] for m in start_modes]
         unit_preview = ", ".join(f"{u.folder_name} ({u.unit_code})" for u in chosen[:4])
         if len(chosen) > 4:
