@@ -20,7 +20,7 @@ from .account_models import (
     PasswordChangeAccount,
     PasswordChangeResult,
 )
-from .admin_web_driver import find_system_chrome_exe
+from .admin_web_driver import find_system_chrome_exe, maximize_playwright_page
 from .constants import DEFAULT_WEB_URL
 from .logger_setup import SecretMaskingFilter, get_secret_masker
 from .password_strategy import PasswordStrategy, is_non_credential_login_error
@@ -56,14 +56,18 @@ class WebSecretaryPasswordChanger:
 
         self._pw = sync_playwright().start()
         chrome_exe = find_system_chrome_exe()
+        base_kwargs: dict[str, Any] = {
+            "headless": self._headless,
+            "args": ["--start-maximized"],
+        }
         attempts = [
-            ("Google Chrome", {"headless": self._headless, "channel": "chrome"}),
+            ("Google Chrome", {**base_kwargs, "channel": "chrome"}),
         ]
         if chrome_exe is not None:
-            attempts.append(("Google Chrome (exe)", {"headless": self._headless, "executable_path": str(chrome_exe)}))
+            attempts.append(("Google Chrome (exe)", {**base_kwargs, "executable_path": str(chrome_exe)}))
         attempts.extend([
-            ("Microsoft Edge", {"headless": self._headless, "channel": "msedge"}),
-            ("Chromium Playwright", {"headless": self._headless}),
+            ("Microsoft Edge", {**base_kwargs, "channel": "msedge"}),
+            ("Chromium Playwright", dict(base_kwargs)),
         ])
         last_exc: Optional[Exception] = None
         for label, kwargs in attempts:
@@ -296,9 +300,14 @@ class WebSecretaryPasswordChanger:
             self.start()
         assert self._browser is not None
 
-        context = self._browser.new_context()
+        if self._headless:
+            context = self._browser.new_context(viewport={"width": 1920, "height": 1080})
+        else:
+            context = self._browser.new_context(no_viewport=True)
         try:
             page = context.new_page()
+            if not self._headless:
+                maximize_playwright_page(page, logger=self._logger)
             page.goto(self._login_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
             page.wait_for_timeout(self._settle_ms)
 

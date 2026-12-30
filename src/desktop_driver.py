@@ -165,12 +165,36 @@ class VTVLDesktopDriver:
         _, kb = self._init_uia()
         kb.send_keys(keys)
 
+    @staticmethod
+    def _is_window_maximized(hwnd: int) -> bool:
+        try:
+            return bool(ctypes.windll.user32.IsZoomed(int(hwnd)))
+        except Exception:
+            return False
+
+    def _maximize_window(self, win: Any) -> None:
+        """Force the Kê khai VTVL Desktop App window to full maximized screen so no buttons/tables clip."""
+        try:
+            hwnd = getattr(win, "handle", None) or win.element_info.handle
+            if hwnd and win32gui.IsWindow(hwnd):
+                if win32gui.IsIconic(hwnd) or not self._is_window_maximized(hwnd):
+                    win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+                    time.sleep(0.15)
+                return
+        except Exception:
+            pass
+        try:
+            win.maximize()
+            time.sleep(0.15)
+        except Exception:
+            pass
+
     def _set_topmost(self, win: Any, topmost: bool) -> None:
         try:
             hwnd = getattr(win, "handle", None) or win.element_info.handle
             if hwnd:
-                if topmost and win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                if topmost and (win32gui.IsIconic(hwnd) or not self._is_window_maximized(hwnd)):
+                    win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
                 z = win32con.HWND_TOPMOST if topmost else win32con.HWND_NOTOPMOST
                 flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
                 win32gui.SetWindowPos(hwnd, z, 0, 0, 0, 0, flags)
@@ -183,7 +207,8 @@ class VTVLDesktopDriver:
             pass
 
     def _bring_to_front(self, win: Any) -> None:
-        """Reliably bring target window in front of other apps on Windows."""
+        """Reliably maximize and bring target window in front of other apps on Windows."""
+        self._maximize_window(win)
         self._set_topmost(win, True)
         time.sleep(0.05)
         self._set_topmost(win, False)
@@ -229,6 +254,7 @@ class VTVLDesktopDriver:
 
     def ensure_app_connected(self) -> UIAWrapper:
         if self._is_win_alive(self._win):
+            self._maximize_window(self._win)
             return self._win
         self._win = None
 
@@ -250,6 +276,7 @@ class VTVLDesktopDriver:
                 )
 
         self._win = win
+        self._maximize_window(self._win)
         # Wait until login screen or workspace actually renders
         # (Note: Tauri DOM keeps hidden 'Đang kiểm tra phiên làm việc…' even when ready!)
         deadline = time.monotonic() + 25.0

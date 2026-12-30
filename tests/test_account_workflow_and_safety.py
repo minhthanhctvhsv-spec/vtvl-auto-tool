@@ -369,5 +369,88 @@ def test_web_login_refuses_click_when_credentials_not_verified(monkeypatch):
     s_loc.click.assert_not_called()
 
 
+def test_mandatory_maximize_for_web_chrome_and_desktop_app(monkeypatch):
+    """Verify both Web Chrome (CDP + --start-maximized + no_viewport) and Desktop App (SW_MAXIMIZE)
+    are forced to full maximized screen whenever the tool launches or focuses them."""
+    import logging
+    from unittest.mock import MagicMock
+    from src.admin_web_driver import maximize_playwright_page
+    from src.desktop_driver import VTVLDesktopDriver, win32con, win32gui
+    from src.models import RunConfig
+    from src.web_password_changer import WebSecretaryPasswordChanger
+
+    # 1. CDP maximize_playwright_page transitions normal -> maximized and brings to front
+    sent_cmds = []
+
+    class FakeCDP:
+        def send(self, method, params=None):
+            sent_cmds.append((method, params))
+            if method == "Browser.getWindowForTarget":
+                return {"windowId": 77, "bounds": {"windowState": "normal"}}
+            return {}
+
+        def detach(self):
+            sent_cmds.append(("detach", None))
+
+    fake_page = MagicMock()
+    fake_page.context.new_cdp_session.return_value = FakeCDP()
+    assert maximize_playwright_page(fake_page) is True
+    assert ("Browser.getWindowForTarget", None) in sent_cmds
+    assert ("Browser.setWindowBounds", {"windowId": 77, "bounds": {"windowState": "maximized"}}) in sent_cmds
+    assert ("detach", None) in sent_cmds
+    fake_page.bring_to_front.assert_called_once()
+
+    # 2. WebSecretaryPasswordChanger launches Chrome with --start-maximized & no_viewport=True
+    launch_calls = []
+    ctx_calls = []
+
+    class FakeCtx:
+        def new_page(self):
+            return fake_page
+
+        def close(self):
+            pass
+
+    class FakeBrowser:
+        def new_context(self, **kw):
+            ctx_calls.append(kw)
+            return FakeCtx()
+
+        def close(self):
+            pass
+
+    class FakeChromium:
+        def launch(self, **kw):
+            launch_calls.append(kw)
+            return FakeBrowser()
+
+    class FakePW:
+        chromium = FakeChromium()
+
+        def stop(self):
+            pass
+
+    import playwright.sync_api as pw_sync
+
+    monkeypatch.setattr(pw_sync, "sync_playwright", lambda: MagicMock(start=lambda: FakePW()))
+    changer = WebSecretaryPasswordChanger(headless=False, logger=logging.getLogger("test_max_wpc"))
+    changer.start()
+    assert launch_calls and "--start-maximized" in launch_calls[0].get("args", [])
+
+    # 3. VTVLDesktopDriver._maximize_window enforces SW_MAXIMIZE when window is not zoomed
+    shown_calls = []
+    monkeypatch.setattr(win32gui, "IsWindow", lambda h: True)
+    monkeypatch.setattr(win32gui, "IsIconic", lambda h: False)
+    monkeypatch.setattr(VTVLDesktopDriver, "_is_window_maximized", staticmethod(lambda h: False))
+    monkeypatch.setattr(win32gui, "ShowWindow", lambda h, cmd: shown_calls.append((h, cmd)))
+
+    desk = VTVLDesktopDriver(RunConfig(), logging.getLogger("test_max_desk"))
+    fake_win = MagicMock()
+    fake_win.handle = 9999
+    desk._maximize_window(fake_win)
+    assert (9999, win32con.SW_MAXIMIZE) in shown_calls
+
+
+
 
 

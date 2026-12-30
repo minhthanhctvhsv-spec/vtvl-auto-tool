@@ -398,6 +398,49 @@ def check_cdp_status(cdp_url: str = DEFAULT_ADMIN_CDP_URL, timeout: float = 1.5)
         return False, ""
 
 
+def maximize_playwright_page(page: Any, logger: Optional[logging.Logger] = None) -> bool:
+    """Force the Chrome/Edge OS window backing a Playwright Page into Windows Maximized state via CDP.
+
+    Works reliably for fresh Playwright launches, incognito contexts, AND already-open Chrome Debug (CDP) windows.
+    """
+    if page is None:
+        return False
+    maximized = False
+    cdp = None
+    try:
+        cdp = page.context.new_cdp_session(page)
+        win_info = cdp.send("Browser.getWindowForTarget")
+        win_id = win_info.get("windowId") if isinstance(win_info, dict) else None
+        if win_id is not None:
+            bounds = win_info.get("bounds") if isinstance(win_info.get("bounds"), dict) else {}
+            if bounds.get("windowState") != "maximized":
+                # If window was minimized/fullscreen, restore to normal briefly before maximizing
+                if bounds.get("windowState") in ("minimized", "fullscreen"):
+                    cdp.send(
+                        "Browser.setWindowBounds",
+                        {"windowId": win_id, "bounds": {"windowState": "normal"}},
+                    )
+                cdp.send(
+                    "Browser.setWindowBounds",
+                    {"windowId": win_id, "bounds": {"windowState": "maximized"}},
+                )
+            maximized = True
+    except Exception as exc:
+        if logger is not None:
+            logger.debug("[Web] Không phóng to cửa sổ qua CDP (%s).", exc)
+    finally:
+        if cdp is not None:
+            try:
+                cdp.detach()
+            except Exception:
+                pass
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    return maximized
+
+
 def launch_chrome_debug(
     cdp_port: int = 9222,
     target_url: str = DEFAULT_ADMIN_USERS_URL,
@@ -554,6 +597,9 @@ class AdminWebDriver:
                 raise AdminWebError("Không tìm thấy cửa sổ trình duyệt trong Chrome Quản trị.")
         else:
             self._context = self._page.context
+
+        # Always force Admin Chrome window to maximized full screen so all columns & buttons are visible
+        maximize_playwright_page(self._page, logger=self._logger)
 
         cur_url = (self._page.url or "").lower()
         if not cur_url or cur_url.startswith("about:") or cur_url.startswith("chrome://"):

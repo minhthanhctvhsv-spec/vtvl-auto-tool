@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, sync_playwright
 
-from .admin_web_driver import find_system_chrome_exe
+from .admin_web_driver import find_system_chrome_exe, maximize_playwright_page
 from .constants import PACKAGING_GROUP_LABELS, PackagingGroup, WorkflowStep
 from .logger_setup import get_secret_masker
 from .models import (
@@ -108,9 +108,14 @@ class VTVLWebDriver:
                 step=WorkflowStep.STEP_2_WEB_RETURN,
             ) from last_exc
 
-        self._context = self._browser.new_context(no_viewport=True)
+        if self.config.headless_web:
+            self._context = self._browser.new_context(viewport={"width": 1920, "height": 1080})
+        else:
+            self._context = self._browser.new_context(no_viewport=True)
         self._page = self._context.new_page()
         self._page.set_default_timeout(self.config.action_timeout_sec * 1000)
+        if not self.config.headless_web:
+            maximize_playwright_page(self._page, logger=self.logger)
 
     def close(self) -> None:
         for obj_name in ("_page", "_context", "_browser", "_pw"):
@@ -224,6 +229,8 @@ class VTVLWebDriver:
     ) -> None:
         get_secret_masker().register_secret(creds.password)
         self.start()
+        if not self.config.headless_web:
+            maximize_playwright_page(self.page, logger=self.logger)
         if not force_relogin and self._current_user == creds.username:
             try:
                 if self.page.url.startswith(self._base_url()) and not self._is_on_login_page():
