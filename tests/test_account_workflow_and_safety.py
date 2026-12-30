@@ -197,3 +197,36 @@ def test_account_workflow_end_to_end_and_smart_cdp_skip(tmp_path: Path):
     admin_mock.connect.assert_not_called()
     web_changer_mock.process_account.assert_not_called()
     desk_mock.change_kekhai_password_flow.assert_not_called()
+
+
+def test_admin_web_auto_launch_and_wait_login(monkeypatch):
+    """Verify AdminWebDriver auto-launches Chrome Debug when closed and auto-resumes after admin login."""
+    import src.admin_web_driver as awd
+
+    status_calls = iter([(False, ""), (True, "Chrome/130")])
+    launched_ports = []
+
+    monkeypatch.setattr(awd, "check_cdp_status", lambda url, timeout=1.5: next(status_calls, (True, "Chrome/130")))
+    monkeypatch.setattr(awd, "launch_chrome_debug", lambda cdp_port=9222, target_url="", profile_dir=None: launched_ports.append(cdp_port))
+
+    fake_page = MagicMock()
+    fake_page.url = "https://kekhaivtvl.dcs.vn/nguoi-dung"
+    fake_ctx = MagicMock()
+    fake_ctx.pages = [fake_page]
+    fake_browser = MagicMock()
+    fake_browser.contexts = [fake_ctx]
+    fake_pw = MagicMock()
+    fake_pw.chromium.connect_over_cdp.return_value = fake_browser
+
+    drv = awd.AdminWebDriver(cdp_url="http://127.0.0.1:9222")
+    drv._pw = fake_pw
+    drv.connect(auto_launch=True)
+    assert launched_ports == [9222]
+    assert drv._page is fake_page
+
+    # Wait-for-login: starts on login page, transitions to logged-in after 1 poll -> resumes cleanly!
+    login_states = iter([True, True, False, False])
+    drv._is_login_page = lambda: next(login_states, False)
+    monkeypatch.setattr(awd.time, "sleep", lambda _s: None)
+    drv._wait_for_admin_login_if_needed(wait_login_sec=10)
+

@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 import urllib.request
@@ -25,6 +26,8 @@ from urllib.parse import urlparse
 
 import win32clipboard
 import win32con
+
+from .models import EmergencyStopError
 
 from .account_models import (
     AccountPrefix,
@@ -456,12 +459,14 @@ class AdminWebDriver:
         org_tree_url: str = DEFAULT_ADMIN_ORG_TREE_URL,
         logger: Optional[logging.Logger] = None,
         masker: Optional[SecretMaskingFilter] = None,
+        on_status: Optional[Callable[[str], None]] = None,
     ):
         self._cdp_url = cdp_url.rstrip("/")
         self._users_url = users_url
         self._org_tree_url = org_tree_url
         self._logger = logger or logging.getLogger("vtvl_auto")
         self._masker = masker or get_secret_masker()
+        self._on_status = on_status
 
         self._pw: Any = None
         self._browser: Any = None
@@ -478,20 +483,67 @@ class AdminWebDriver:
         self._pheduyet_cache: Dict[str, Tuple[str, str, str]] = {}
         self._kekhai_cache: Dict[Tuple[str, str], Tuple[str, str, str]] = {}
 
-    def connect(self) -> None:
+    def _emit_status(self, msg: str) -> None:
+        if self._on_status:
+            try:
+                self._on_status(msg)
+            except Exception:
+                pass
+
+    def _cdp_port_from_url(self) -> int:
+        try:
+            parsed = urlparse(self._cdp_url)
+            if parsed.port:
+                return int(parsed.port)
+        except Exception:
+            pass
+        return 9222
+
+    def connect(
+        self,
+        auto_launch: bool = True,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
         from playwright.sync_api import sync_playwright
 
         ok, _ = check_cdp_status(self._cdp_url, timeout=2.0)
         if not ok:
-            raise AdminWebError(
-                f"Chưa kết nối được Chrome Quản trị tại {self._cdp_url}. "
-                "Hãy bấm nút 'Mở Chrome Quản trị (9222)' và đăng nhập tài khoản quản trị thành phố trước!"
+            if not auto_launch:
+                raise AdminWebError(
+                    f"Chưa kết nối được Chrome Quản trị tại {self._cdp_url}. "
+                    "Hãy bấm nút 'Mở Chrome Quản trị (9222)' và đăng nhập tài khoản quản trị thành phố trước!"
+                )
+            port = self._cdp_port_from_url()
+            self._logger.info(
+                "[Admin Web] Chrome Quản trị (cổng %d) chưa mở -> tự động mở Google Chrome tới %s ...",
+                port,
+                self._users_url,
             )
+            self._emit_status(f"Đang tự động bật Chrome Quản trị (cổng {port})...")
+            try:
+                launch_chrome_debug(cdp_port=port, target_url=self._users_url)
+            except Exception as exc:
+                raise AdminWebError(f"Không thể tự động bật Google Chrome Quản trị: {exc}") from exc
+
+            # Wait up to 20s for Chrome CDP endpoint to come online
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if stop_event is not None and stop_event.is_set():
+                    raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
+                ok, _ = check_cdp_status(self._cdp_url, timeout=1.2)
+                if ok:
+                    break
+                time.sleep(0.5)
+            if not ok:
+                raise AdminWebError(
+                    f"Đã tự động mở Google Chrome nhưng cổng {self._cdp_url} chưa phản hồi sau 20 giây. "
+                    "Hãy kiểm tra xem có cửa sổ Chrome nào đang giữ cổng này không."
+                )
 
         if self._pw is None:
             self._pw = sync_playwright().start()
 
-        self._logger.info("[Admin Web] Đang kết nối Chrome Debug tại %s ...", self._cdp_url)
+        self._logger.info("[Admin Web] Đang kết nối Chrome Quản trị tại %s ...", self._cdp_url)
         self._browser = self._pw.chromium.connect_over_cdp(self._cdp_url)
         self._page = self._pick_best_page()
         if self._page is None:
@@ -499,9 +551,49 @@ class AdminWebDriver:
                 self._context = self._browser.contexts[0]
                 self._page = self._context.new_page()
             else:
-                raise AdminWebError("Không tìm thấy cửa sổ trình duyệt trong Chrome Debug.")
+                raise AdminWebError("Không tìm thấy cửa sổ trình duyệt trong Chrome Quản trị.")
         else:
             self._context = self._page.context
+
+        cur_url = (self._page.url or "").lower()
+        if not cur_url or cur_url.startswith("about:") or cur_url.startswith("chrome://"):
+            self._page.goto(self._users_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
+            self._page.wait_for_timeout(self._search_settle_ms)
+
+    def _wait_for_admin_login_if_needed(
+        self,
+        wait_login_sec: int = 180,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
+        """If Chrome Quản trị is on the Keycloak login screen, wait patiently for user to sign in
+        and resume AUTOMATICALLY the moment login completes (no need to re-click Run!).
+        """
+        if not self._is_login_page():
+            return
+        if wait_login_sec <= 0:
+            raise NotLoggedInError(
+                f"Chrome Quản trị đang ở màn hình đăng nhập ({self._page.url}). "
+                "Vui lòng đăng nhập tài khoản quản trị thành phố rồi chạy lại."
+            )
+        self._logger.info(
+            "[Admin Web] Cửa sổ Chrome Quản trị đang ở màn hình đăng nhập -> "
+            "hãy đăng nhập tài khoản quản trị thành phố (tool tự chờ tối đa %ds và TỰ ĐỘNG chạy tiếp ngay khi đăng nhập xong)...",
+            wait_login_sec,
+        )
+        self._emit_status("Đang chờ đăng nhập tài khoản quản trị trên cửa sổ Chrome vừa bật (xong sẽ tự chạy tiếp)...")
+        deadline = time.monotonic() + wait_login_sec
+        while time.monotonic() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
+            if not self._is_login_page():
+                self._page.wait_for_timeout(1200)
+                if not self._is_login_page():
+                    self._logger.info("[Admin Web] Đã xác nhận đăng nhập quản trị thành công -> tự động chạy tiếp!")
+                    return
+            time.sleep(1.0)
+        raise NotLoggedInError(
+            f"Quá thời gian chờ ({wait_login_sec}s) đăng nhập tài khoản quản trị trên Chrome Quản trị."
+        )
 
     def close(self) -> None:
         """Detach cleanly WITHOUT closing the user's Admin Chrome Debug window."""
@@ -584,14 +676,15 @@ class AdminWebDriver:
     # ------------------------------------------------------------------
     # /nguoi-dung: Search, filter, reset & read temp password
     # ------------------------------------------------------------------
-    def ensure_users_page_ready(self) -> None:
+    def ensure_users_page_ready(
+        self,
+        wait_login_sec: int = 180,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
         if self._page is None:
             raise AdminWebError("AdminWebDriver chưa kết nối (chưa gọi connect()).")
-        if self._is_login_page():
-            raise NotLoggedInError(
-                f"Chrome Quản trị đang ở màn hình đăng nhập ({self._page.url}). "
-                "Vui lòng đăng nhập thủ công tài khoản quản trị thành phố rồi chạy lại."
-            )
+        self._wait_for_admin_login_if_needed(wait_login_sec=wait_login_sec, stop_event=stop_event)
+
         if "/nguoi-dung" not in (self._page.url or "").lower():
             nav = self._first_visible(
                 self._page,
@@ -604,8 +697,10 @@ class AdminWebDriver:
                 self._page.goto(self._users_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
                 self._page.wait_for_timeout(self._search_settle_ms)
 
-        if self._is_login_page():
-            raise NotLoggedInError("Phiên đăng nhập quản trị đã hết hạn. Vui lòng đăng nhập lại trên Chrome Quản trị.")
+        self._wait_for_admin_login_if_needed(wait_login_sec=wait_login_sec, stop_event=stop_event)
+        if "/nguoi-dung" not in (self._page.url or "").lower():
+            self._page.goto(self._users_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
+            self._page.wait_for_timeout(self._search_settle_ms)
 
         self._wait_for_visible(
             self._page,
@@ -875,11 +970,14 @@ class AdminWebDriver:
     # ------------------------------------------------------------------
     # /to-chuc: Virtual-scroll Organization Tree lookup (Mã cơ quan -> col D)
     # ------------------------------------------------------------------
-    def ensure_org_tree_page_ready(self) -> None:
+    def ensure_org_tree_page_ready(
+        self,
+        wait_login_sec: int = 180,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
         if self._page is None:
             raise AdminWebError("AdminWebDriver chưa kết nối.")
-        if self._is_login_page():
-            raise NotLoggedInError("Chrome Quản trị đang ở màn hình đăng nhập. Vui lòng đăng nhập thủ công.")
+        self._wait_for_admin_login_if_needed(wait_login_sec=wait_login_sec, stop_event=stop_event)
         if "/to-chuc" not in (self._page.url or "").lower():
             nav = self._first_visible(self._page, ['a[href*="/to-chuc"]', 'span:has-text("Tổ chức")'])
             if nav is not None:
@@ -888,8 +986,10 @@ class AdminWebDriver:
             else:
                 self._page.goto(self._org_tree_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
                 self._page.wait_for_timeout(self._search_settle_ms)
-        if self._is_login_page():
-            raise NotLoggedInError("Phiên đăng nhập quản trị đã hết hạn.")
+        self._wait_for_admin_login_if_needed(wait_login_sec=wait_login_sec, stop_event=stop_event)
+        if "/to-chuc" not in (self._page.url or "").lower():
+            self._page.goto(self._org_tree_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
+            self._page.wait_for_timeout(self._search_settle_ms)
         self._wait_for_visible(
             self._page,
             ['input[placeholder="Tìm tên hoặc mã cơ quan"]', 'input[placeholder*="mã cơ quan"]', ".ant-input-affix-wrapper input"],

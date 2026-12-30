@@ -73,6 +73,7 @@ class AccountWorkflowEngine:
         desktop_driver: Optional[VTVLDesktopDriver] = None,
         masker: Optional[SecretMaskingFilter] = None,
         on_excel_updated: Optional[Callable[[], None]] = None,
+        on_status: Optional[Callable[[str], None]] = None,
     ):
         self.config = config
         self.logger = logger
@@ -81,6 +82,7 @@ class AccountWorkflowEngine:
             cdp_url=config.admin_cdp_url or DEFAULT_ADMIN_CDP_URL,
             logger=logger,
             masker=self.masker,
+            on_status=on_status,
         )
         self.web_changer = web_changer or WebSecretaryPasswordChanger(
             login_url=config.web_url or DEFAULT_WEB_URL,
@@ -146,8 +148,8 @@ class AccountWorkflowEngine:
                 self.logger.info("[Tự dò TK] Tất cả các dòng đều đã có đủ tên tài khoản.")
                 return results
 
-            self.admin_driver.connect()
-            self.admin_driver.ensure_users_page_ready()
+            self.admin_driver.connect(auto_launch=True, stop_event=self._stop_event)
+            self.admin_driver.ensure_users_page_ready(stop_event=self._stop_event)
             self.logger.info("[Tự dò TK] Bắt đầu dò TK cho %d dòng (sheet='%s')...", len(target_rows), resolved_sheet)
 
             for idx, row in enumerate(target_rows, start=1):
@@ -201,8 +203,8 @@ class AccountWorkflowEngine:
                 self.logger.info("[Lấy Mã cơ quan] Tất cả các dòng đều đã có Mã hồ sơ (cột D).")
                 return dict(counts)
 
-            self.admin_driver.connect()
-            self.admin_driver.ensure_org_tree_page_ready()
+            self.admin_driver.connect(auto_launch=True, stop_event=self._stop_event)
+            self.admin_driver.ensure_org_tree_page_ready(stop_event=self._stop_event)
             self.logger.info("[Lấy Mã cơ quan] Đang tra /to-chuc cho %d dòng...", len(target_rows))
 
             for idx, row in enumerate(target_rows, start=1):
@@ -274,9 +276,9 @@ class AccountWorkflowEngine:
                     "=== PHA 1: LẤY MẬT KHẨU TẠM (%d tài khoản cần lấy trên /nguoi-dung) ===",
                     len(tp_targets),
                 )
-                self.admin_driver.connect()
+                self.admin_driver.connect(auto_launch=True, stop_event=self._stop_event)
                 try:
-                    self.admin_driver.ensure_users_page_ready()
+                    self.admin_driver.ensure_users_page_ready(stop_event=self._stop_event)
                     for idx, target in enumerate(tp_targets, start=1):
                         self._check_stop()
                         self.logger.info(

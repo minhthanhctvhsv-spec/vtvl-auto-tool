@@ -910,6 +910,7 @@ class MainWindow(QMainWindow):
             logger=logger,
             masker=get_secret_masker(),
             on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+            on_status=self.bridge.status_label_signal.emit,
         )
         self._set_controls_running(True)
         self.lbl_stats.setText("Đang chạy Chế độ 1: Lấy MK tạm & Đổi mật khẩu (Bí thư Web + Nhập liệu App)...")
@@ -951,6 +952,7 @@ class MainWindow(QMainWindow):
             logger=logger,
             masker=get_secret_masker(),
             on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+            on_status=self.bridge.status_label_signal.emit,
         )
         self._set_controls_running(True)
         self.lbl_stats.setText("Đang tự dò tên tài khoản (F / K) từ /nguoi-dung...")
@@ -987,6 +989,7 @@ class MainWindow(QMainWindow):
             logger=logger,
             masker=get_secret_masker(),
             on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+            on_status=self.bridge.status_label_signal.emit,
         )
         self._set_controls_running(True)
         self.lbl_stats.setText("Đang tra cứu Mã cơ quan từ Cây tổ chức (/to-chuc)...")
@@ -1121,6 +1124,7 @@ class MainWindow(QMainWindow):
             config=cfg,
             logger=logger,
             masker=get_secret_masker(),
+            on_status=self.bridge.status_label_signal.emit,
         )
         self._engine = WorkflowEngine(
             config=cfg,

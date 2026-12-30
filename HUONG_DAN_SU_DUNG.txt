@@ -1,5 +1,5 @@
 =======================================================================
-  VTVL AUTO TOOL v2.0.0 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v2.0.1 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON, KHÔNG CẦN GOOGLE SHEETS)
@@ -16,9 +16,11 @@
    - Nhập danh sách từ hàng 3: Xã/phường, Đơn vị, Mã hồ sơ, Tên tk đơn vị, TK bí thư, Mật khẩu mới.
      (Nếu thiếu Mã hồ sơ hoặc tên TK, có sẵn nút "Tự dò TK (F/K)" và "Lấy Mã cơ quan (/to-chuc)".)
    - ĐÓNG file Excel trong Microsoft Excel trước khi bấm chạy!
-   - Nếu có tài khoản chưa có MK tạm: bấm "Mở Chrome Quản trị (9222)" và đăng nhập thủ công
-     tài khoản quản trị thành phố trên cửa sổ Chrome đó. (Nếu file Excel đã có sẵn MK thì không cần mở.)
-   - Bấm "2. Bắt đầu Lấy & Đổi TK/MK":
+   - Bấm thẳng "2. Bắt đầu Lấy & Đổi TK/MK":
+     + Nếu có tài khoản cần lấy MK tạm mà Chrome Quản trị (9222) chưa mở, tool TỰ ĐỘNG bật Chrome
+       tới trang quản trị. Nếu phiên đăng nhập cũ còn hạn -> tự chạy luôn; nếu cần đăng nhập ->
+       tool tự chờ bạn đăng nhập trên cửa sổ Chrome đó và TỰ ĐỘNG chạy tiếp ngay khi xong!
+     + (Nếu tất cả tài khoản trong Excel đã có sẵn MK thì tool tự bỏ qua bước Chrome Quản trị.)
      + Pha 1: Lấy MK tạm (mỗi TK Bí thư xã chỉ reset 1 lần), ghi an toàn vào Excel TRƯỚC khi đóng popup.
      + Pha 2A: Đổi MK Bí thư (pheduyet) qua Web ẩn danh cô lập (tự xoay hậu tố !, &, $, # nếu trùng 5 MK).
      + Pha 2B: Đổi MK Nhập liệu (kekhai) trên Desktop App (tự đăng xuất sạch sau mỗi tài khoản).
