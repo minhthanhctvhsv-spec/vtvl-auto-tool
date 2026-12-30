@@ -153,16 +153,19 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(10, 8, 10, 10)
         root_layout.setSpacing(7)
 
-        # ==== ROW 0: Unified Mode Bar + Secretary Toggle + Chrome Debug + Update ====
+        # ==== ROW 0: Unified Mode Bar + Secretary Toggle + Update ====
         top_bar = QFrame()
+        top_bar.setObjectName("topBarFrame")
         top_bar.setFrameShape(QFrame.Shape.StyledPanel)
-        top_bar.setStyleSheet("QFrame { background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; }")
+        top_bar.setStyleSheet("#topBarFrame { background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; }")
         top_lay = QHBoxLayout(top_bar)
         top_lay.setContentsMargins(10, 6, 10, 6)
         top_lay.setSpacing(8)
 
         lbl_mode = QLabel("Chế độ:")
-        lbl_mode.setStyleSheet("font-weight: bold; color: #0F172A; border: none; background: transparent;")
+        lbl_mode_font = lbl_mode.font()
+        lbl_mode_font.setBold(True)
+        lbl_mode.setFont(lbl_mode_font)
         top_lay.addWidget(lbl_mode)
 
         self.mode_btn_group = QButtonGroup(self)
@@ -184,14 +187,22 @@ class MainWindow(QMainWindow):
             top_lay.addWidget(btn)
 
         top_lay.addSpacing(8)
+        sec_pill = QFrame()
+        sec_pill.setObjectName("secretaryPill")
+        sec_pill.setStyleSheet("#secretaryPill { background-color: #DBEAFE; border: 1px solid #60A5FA; border-radius: 4px; }")
+        sec_pill_lay = QHBoxLayout(sec_pill)
+        sec_pill_lay.setContentsMargins(10, 4, 10, 4)
         self.chk_use_secretary = QCheckBox("Dùng TK Bí thư (chạy Web)")
-        self.chk_use_secretary.setStyleSheet("font-weight: bold; color: #1E3A8A; border: none; background: transparent;")
+        sec_font = self.chk_use_secretary.font()
+        sec_font.setBold(True)
+        self.chk_use_secretary.setFont(sec_font)
         self.chk_use_secretary.setToolTip(
             "Tích (mặc định): xử lý cả TK Bí thư (Web) lẫn TK Nhập liệu (App) trên cả 3 chế độ.\n"
             "Bỏ tích: chỉ xử lý TK Nhập liệu (Desktop App), file thong_tin.txt gồm 2 dòng, không mở Web."
         )
         self.chk_use_secretary.toggled.connect(self._on_secretary_toggled)
-        top_lay.addWidget(self.chk_use_secretary)
+        sec_pill_lay.addWidget(self.chk_use_secretary)
+        top_lay.addWidget(sec_pill)
 
         top_lay.addStretch()
 
