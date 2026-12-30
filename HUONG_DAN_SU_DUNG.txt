@@ -1,5 +1,5 @@
 =======================================================================
-  VTVL AUTO TOOL v2.2.2 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v2.2.3 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON, KHÔNG CẦN GOOGLE SHEETS)

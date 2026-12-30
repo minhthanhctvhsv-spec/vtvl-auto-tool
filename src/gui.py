@@ -586,7 +586,7 @@ class MainWindow(QMainWindow):
         self.lbl_upper_sec.setStyleSheet("font-weight: bold; color: #0369A1;")
         self.ed_upper_secretary = QLineEdit()
         self.ed_upper_secretary.setPlaceholderText(
-            "VD: pheduyet_tinh | MatKhauTinh123 — dùng khi ghép file 3 cấp từ Excel (Chế độ 2 đọc trực tiếp dòng 1 thong_tin.txt)"
+            "VD: pheduyet_tinh | MatKhauTinh123 — dùng khi ghép file 3 cấp từ Excel (nguồn DU_LIEU chuẩn đọc trực tiếp dòng 1 thong_tin.txt)"
         )
         self.ed_upper_secretary.setStyleSheet(
             "QLineEdit { border: 1.5px solid #38BDF8; background-color: #F0F9FF; } "
@@ -625,11 +625,12 @@ class MainWindow(QMainWindow):
         cfg_outer.setContentsMargins(10, 6, 10, 8)
         cfg_outer.setSpacing(6)
 
-        # Essential 1-row quick config (always visible, compact & clean)
-        ess_row = QHBoxLayout()
-        ess_row.setSpacing(10)
-
-        ess_row.addWidget(QLabel("Thư mục DU_LIEU:"))
+        # Row 1 of Card B: DU_LIEU folder picker (ONLY shown in Mode 2 'Thư mục DU_LIEU chuẩn'!)
+        self.data_dir_row_widget = QWidget()
+        data_row = QHBoxLayout(self.data_dir_row_widget)
+        data_row.setContentsMargins(0, 0, 0, 0)
+        data_row.setSpacing(6)
+        data_row.addWidget(QLabel("Thư mục DU_LIEU:"))
         self.ed_data_dir = QLineEdit()
         self.ed_data_dir.setPlaceholderText("Chọn thư mục chứa các thư mục con đơn vị...")
         btn_data = QPushButton("Chọn...")
@@ -637,34 +638,37 @@ class MainWindow(QMainWindow):
         btn_open_data = QPushButton("Mở")
         btn_open_data.setToolTip("Mở thư mục DU_LIEU trong Windows Explorer")
         btn_open_data.clicked.connect(self._on_open_data_dir)
-        ess_row.addWidget(self.ed_data_dir, 3)
-        ess_row.addWidget(btn_data)
-        ess_row.addWidget(btn_open_data)
+        data_row.addWidget(self.ed_data_dir, 1)
+        data_row.addWidget(btn_data)
+        data_row.addWidget(btn_open_data)
+        cfg_outer.addWidget(self.data_dir_row_widget)
 
-        ess_row.addSpacing(8)
-        ess_row.addWidget(QLabel("Kỳ kê khai:"))
+        # Row 2 of Card B (always visible — single slim row in Excel/Mode 3!): Period + quick checkboxes + Advanced toggle
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(10)
+        sub_row.addWidget(QLabel("Kỳ kê khai:"))
         self.ed_period = QLineEdit()
         self.ed_period.setPlaceholderText("VD: Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026")
-        ess_row.addWidget(self.ed_period, 2)
-        cfg_outer.addLayout(ess_row)
+        self.ed_period.setMinimumWidth(290)
+        self.ed_period.setMaximumWidth(360)
+        sub_row.addWidget(self.ed_period)
 
-        # Second compact strip: key safety checkbox + Advanced Settings toggle
-        sub_row = QHBoxLayout()
-        sub_row.setSpacing(12)
-        self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → ghi log, chuyển đơn vị khác")
-        self.chk_chrome = QCheckBox("Dùng Google Chrome cài sẵn")
-        self.chk_headless = QCheckBox("Chạy ẩn trình duyệt Web")
+        self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → chuyển ĐV khác")
+        self.chk_continue_on_error.setToolTip("Khi 1 đơn vị gặp lỗi sau đủ số lần thử lại, ghi báo cáo lỗi và tự động chuyển sang đơn vị kế tiếp.")
+        self.chk_chrome = QCheckBox("Dùng Chrome cài sẵn")
+        self.chk_headless = QCheckBox("Chạy ẩn Web")
         sub_row.addWidget(self.chk_continue_on_error)
         sub_row.addWidget(self.chk_chrome)
         sub_row.addWidget(self.chk_headless)
         sub_row.addStretch()
 
-        self.btn_toggle_advanced = QPushButton("⚙ Cài đặt nâng cao (BAO_CAO, App, Web, Timeout) ▸")
+        self.btn_toggle_advanced = QPushButton("⚙ Cài đặt nâng cao ▸")
+        self.btn_toggle_advanced.setToolTip("Mở/đóng cấu hình nâng cao: Thư mục ghép tạm DU_LIEU, BAO_CAO, File App .exe, URL Web, Timeout, CDP")
         self.btn_toggle_advanced.setCheckable(True)
         self.btn_toggle_advanced.setChecked(False)
         self.btn_toggle_advanced.setStyleSheet(
             "QPushButton { background-color: #F8FAFC; color: #334155; border: 1px solid #CBD5E1; "
-            "border-radius: 5px; padding: 3px 10px; font-size: 8.5pt; } "
+            "border-radius: 5px; padding: 4px 10px; font-size: 8.5pt; } "
             "QPushButton:checked { background-color: #EFF6FF; color: #1D4ED8; border-color: #93C5FD; }"
         )
         self.btn_toggle_advanced.toggled.connect(self._on_toggle_advanced_settings)
@@ -683,6 +687,26 @@ class MainWindow(QMainWindow):
 
         left_adv = QFormLayout()
         left_adv.setSpacing(6)
+
+        # Staging DU_LIEU folder (ONLY shown inside Advanced Settings when running from Excel / Mode 3!)
+        self.lbl_adv_data_dir = QLabel("Thư mục ghép tạm (DU_LIEU):")
+        self.ed_data_dir_adv = QLineEdit()
+        self.ed_data_dir_adv.setToolTip("Thư mục nội bộ nơi tool tự ghép các thư mục con từ Excel TK/MK + file kê khai.")
+        btn_data_adv = QPushButton("Chọn...")
+        btn_data_adv.clicked.connect(lambda: self._pick_dir(self.ed_data_dir, "Chọn thư mục ghép tạm DU_LIEU"))
+        btn_open_data_adv = QPushButton("Mở")
+        btn_open_data_adv.clicked.connect(self._on_open_data_dir)
+        self.adv_data_dir_row = self._hbox(self.ed_data_dir_adv, btn_data_adv, btn_open_data_adv)
+        left_adv.addRow(self.lbl_adv_data_dir, self.adv_data_dir_row)
+
+        # Keep ed_data_dir <-> ed_data_dir_adv strictly synchronized 2-way
+        self.ed_data_dir.textChanged.connect(
+            lambda txt: self.ed_data_dir_adv.setText(txt) if self.ed_data_dir_adv.text() != txt else None
+        )
+        self.ed_data_dir_adv.textChanged.connect(
+            lambda txt: self.ed_data_dir.setText(txt) if self.ed_data_dir.text() != txt else None
+        )
+
         self.ed_report_dir = QLineEdit()
         btn_rep = QPushButton("Chọn...")
         btn_rep.clicked.connect(lambda: self._pick_dir(self.ed_report_dir, "Chọn thư mục BAO_CAO"))
@@ -1010,7 +1034,7 @@ class MainWindow(QMainWindow):
     def _on_toggle_advanced_settings(self, expanded: bool) -> None:
         self.advanced_panel.setVisible(expanded)
         arrow = "▾" if expanded else "▸"
-        self.btn_toggle_advanced.setText(f"⚙ Cài đặt nâng cao (BAO_CAO, App, Web, Timeout) {arrow}")
+        self.btn_toggle_advanced.setText(f"⚙ Cài đặt nâng cao {arrow}")
 
     def _on_open_data_dir(self) -> None:
         path = Path(self.ed_data_dir.text().strip() or str(get_app_base_dir() / "DU_LIEU"))
@@ -1225,6 +1249,16 @@ class MainWindow(QMainWindow):
         self.bar_mode1.setVisible(is_m1)
         self.bar_mode2.setVisible(is_m2)
         self.bar_mode3.setVisible(is_m3)
+
+        # Hide DU_LIEU folder from main Card B whenever running from Excel + declaration folder
+        # (it remains cleanly tucked inside Advanced Settings as an optional staging folder)
+        uses_excel_source = is_m3 or m2_excel
+        self.data_dir_row_widget.setVisible(not uses_excel_source)
+        self.lbl_adv_data_dir.setVisible(uses_excel_source)
+        self.adv_data_dir_row.setVisible(uses_excel_source)
+        self.cfg_box.setTitle(
+            "Kỳ kê khai && Tùy chọn chạy" if uses_excel_source else "Thư mục dữ liệu && Kỳ kê khai"
+        )
 
         # Hide Mode-1-only password-change checkboxes when in Mode 2 (Excel source)
         show_pwd_opts = is_m1 or is_m3
