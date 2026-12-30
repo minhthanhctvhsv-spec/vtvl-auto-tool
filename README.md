@@ -1,4 +1,4 @@
-# VTVL Auto Tool v2.0.7 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
+# VTVL Auto Tool v2.0.8 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
 
 Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sheets**) tích hợp **3 chế độ hoạt động** trên cùng một giao diện:
 

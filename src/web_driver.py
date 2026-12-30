@@ -165,10 +165,10 @@ class VTVLWebDriver:
     def _is_on_login_page(self) -> bool:
         try:
             url = (self.page.url or "").lower()
+            # While Keycloak is authenticating/reloading under /auth/realms/ or /login, ALWAYS treat
+            # as still on the login page so a brief DOM-reload blank frame never falsely counts as logged in!
             if "/auth/realms/" in url or "/login" in url:
-                pwd = self.page.locator('input[type="password"]').first
-                if pwd.count() > 0:
-                    return True
+                return True
             pwd = self.page.locator('input[type="password"]').first
             return pwd.count() > 0 and pwd.is_visible()
         except Exception:

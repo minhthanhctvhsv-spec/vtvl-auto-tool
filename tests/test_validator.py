@@ -372,4 +372,28 @@ def test_exact_unit_code_parent_vs_child_and_web_desktop_matching():
     assert unit_names_match("Hoi dong nhan dan xa Thuan An", desktop_text)
     assert not unit_names_match("HĐND xã Gia Lâm", desktop_text)
 
+    # Real 13-checkbox labels from 'Trả gói con xuống cấp dưới' modal (contains middle dot '·' & 'GOI-...')
+    modal_labels = [
+        "Thành phố Hà Nội - Trường Tiểu học Dương Đức Hiền · GOI-20261120-396EF471 V6 · 1 hồ sơ",
+        "Thành phố Hà Nội - Hội đồng nhân dân xã Thuận An · GOI-20261119-5A652707 V4 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Mầm non Thuận An · GOI-20261120-615F8DA4 V6 · 1 hồ sơ",
+        "Thành phố Hà Nội - Ủy ban nhân dân xã Thuận An · GOI-20261119-7F70C866 V4 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trạm Y tế · GOI-20261119-900CC341 V3 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Mầm non Ánh Dương · GOI-20261120-90FFB081 V3 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trung tâm Dịch vụ Tổng hợp · GOI-20261119-B86FF956 V2 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Trung học cơ sở Cao Bá Quát · GOI-20261119-D351E46F V3 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Tiểu học Cao Bá Quát · GOI-20261119-D8E342A7 V4 · 1 hồ sơ",
+        "Thành phố Hà Nội - Ban Quản lý Dự án đầu tư - Hạ tầng · GOI-20261119-DAD2EDD0 V2 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Tiểu học Thuận An · GOI-20261119-EF0B5619 V4 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Trung học cơ sở Thuận An · GOI-20261119-F0A93C00 V3 · 1 hồ sơ",
+        "Thành phố Hà Nội - Trường Mầm non Ánh Sao · GOI-20261120-F556BB69 V7 · 1 hồ sơ",
+    ]
+    hdnd_hits = [lbl for lbl in modal_labels if unit_names_match("HĐND xã Thuận An", lbl)]
+    assert hdnd_hits == ["Thành phố Hà Nội - Hội đồng nhân dân xã Thuận An · GOI-20261119-5A652707 V4 · 1 hồ sơ"]
+    hdnd_ascii_hits = [lbl for lbl in modal_labels if unit_names_match("Hoi dong nhan dan xa Thuan An", lbl)]
+    assert hdnd_ascii_hits == ["Thành phố Hà Nội - Hội đồng nhân dân xã Thuận An · GOI-20261119-5A652707 V4 · 1 hồ sơ"]
+    tyt_hits = [lbl for lbl in modal_labels if unit_names_match("Trạm Y tế xã Thuận An", lbl)]
+    assert tyt_hits == ["Thành phố Hà Nội - Trạm Y tế · GOI-20261119-900CC341 V3 · 1 hồ sơ"]
+
+
 

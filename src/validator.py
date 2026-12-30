@@ -64,7 +64,7 @@ _TRAILING_LOCALITY_REGEX = re.compile(
 )
 
 _UNICODE_EXPLICIT_LOCALITY_REGEX = re.compile(
-    r"\b(?:xã(?!\s+hội\b|\s+viên\b|\s+duyệt\b|\s+phường\b)|phường|thị\s+trấn)\s+([^()\-–—,/•|:\n]+)",
+    r"\b(?:xã(?!\s+hội\b|\s+viên\b|\s+duyệt\b|\s+phường\b)|phường|thị\s+trấn)\s+([^()\-–—,/•·∙⋅|;:\n]+)",
     re.IGNORECASE,
 )
 _ASCII_EXPLICIT_LOCALITY_REGEX = re.compile(
@@ -72,7 +72,7 @@ _ASCII_EXPLICIT_LOCALITY_REGEX = re.compile(
     re.IGNORECASE,
 )
 _LOCALITY_ADMIN_TAIL_REGEX = re.compile(
-    r"\s+\b(?:tp|thanh\s+pho|tinh|huyen|quan|thi\s+xa|ha\s+noi|"
+    r"\s+\b(?:tp|thanh\s+pho|tinh|huyen|quan|thi\s+xa|ha\s+noi|goi|"
     r"ky\s+cap\s+nhat|da\s+phe\s+duyet|cho\s+phe\s+duyet|yeu\s+cau\s+bo\s+sung|"
     r"da\s+tra|bi\s+tra|chua\s+tao|xem\s+ho\s+so|tra\s+lai|phe\s+duyet|"
     r"ho\s+so|nhiem\s+vu|da\s+gui|can\s+bo|nguoi\s+phe\s+duyet|trang\s+lam\s+viec)\b.*$",
@@ -113,6 +113,7 @@ def extract_explicit_localities(value: str) -> List[str]:
     if not raw:
         return []
     cleaned = UNIT_CODE_REGEX.sub(" , ", raw)
+    cleaned = re.sub(r"\b(?:goi|gn)-[a-z0-9-]+\b", " , ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\bv\d+\b", " , ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
