@@ -551,38 +551,26 @@ class VTVLDesktopDriver:
             return len(cur) == len(expected)
         return cur == expected
 
-    def _paste_into_edit(
-        self,
-        ctrl: Any,
-        value: str,
-        focus_main: bool = True,
-        verify_len: bool = True,
-        is_password: bool = False,
-    ) -> None:
-        """Reliably fill a WebView2 or Win32 Edit control (never leaves TK/MK empty or stale).
-        Key fixes:
-        - For passwords (is_password=True), NEVER short-circuit on attempt==0 just because
-          masked dot count matches (could be previous account's password of identical length!).
-        - ALWAYS activate window BEFORE clicking ctrl (never after, which drops DOM focus).
-        - Retries up to 5 times mixing clipboard paste and zero-focus WM_CHAR, verifying exact value.
+    def _clear_edit_to_empty(self, ctrl: Any, win: Any, focus_main: bool) -> bool:
+        """Actively clear a WebView2/Win32 Edit control and VERIFY len == 0.
+
+        Critical for password fields: proves the field became 100% empty BEFORE typing/pasting
+        a new password so stale masked dots of identical length from a previous account can NEVER
+        pass as a false match!
         """
-        for attempt in range(5):
-            win = self.ensure_app_connected() if focus_main else None
-            cur_before = self._read_edit_value(ctrl)
-            if verify_len and not (is_password and attempt == 0) and self._edit_matches(cur_before, value, is_password):
-                return
+        cur = self._read_edit_value(ctrl)
+        if cur is not None and len(cur) == 0:
+            return True
 
-            # 1. Focus the exact edit box directly inside WebView2 via PostMessage click + UIA set_focus
-            #    (attempts 0-2 use zero-focus WM_CHAR first so working in other windows NEVER hijacks Ctrl+V!)
-            if focus_main and win is not None and attempt >= 2:
+        for clr_try in range(3):
+            if focus_main and win is not None and clr_try >= 1:
                 self._bring_to_front(win)
-                time.sleep(0.3)
-
+                time.sleep(0.25)
             try:
                 r = ctrl.rectangle()
                 if r.width() > 0 and r.height() > 0:
                     px, py = (r.left + r.right) // 2, (r.top + r.bottom) // 2
-                    if focus_main and win is not None:
+                    if focus_main and win is not None and clr_try == 0:
                         if not self._post_click_webview(win, px, py):
                             self._click_physical(px, py)
                     else:
@@ -596,17 +584,91 @@ class VTVLDesktopDriver:
                     ctrl.set_focus()
                 except Exception:
                     pass
-            time.sleep(0.35)
+            time.sleep(0.2)
 
-            # 2. Attempts 0-1 (WebView2): direct zero-focus WM_CHAR (immune to clipboard / background focus!)
-            #    Attempts 2-4: foreground Ctrl+A/Backspace + Ctrl+V clipboard paste fallback.
+            if clr_try == 0 and focus_main and win is not None:
+                cur_len = len(self._read_edit_value(ctrl) or "")
+                self._post_type_text_webview(win, "", cur_len=max(cur_len + 10, 45))
+            else:
+                try:
+                    self._send_keys("^a{BACKSPACE}")
+                    time.sleep(0.2)
+                except Exception:
+                    pass
+                cur_mid = self._read_edit_value(ctrl)
+                if cur_mid is not None and len(cur_mid) > 0 and focus_main and win is not None:
+                    self._post_type_text_webview(win, "", cur_len=max(len(cur_mid) + 15, 50))
+
+            time.sleep(0.15)
+            cur_after = self._read_edit_value(ctrl)
+            if cur_after is not None and len(cur_after) == 0:
+                return True
+        cur_final = self._read_edit_value(ctrl)
+        return cur_final is not None and len(cur_final) == 0
+
+    def _paste_into_edit(
+        self,
+        ctrl: Any,
+        value: str,
+        focus_main: bool = True,
+        verify_len: bool = True,
+        is_password: bool = False,
+    ) -> bool:
+        """Reliably fill a WebView2 or Win32 Edit control (never leaves TK/MK empty, partial, or stale).
+
+        Key safety guarantees:
+        - For passwords (is_password=True), ALWAYS clears the field and PROVES len == 0 FIRST
+          before entering the password, so stale masked dots of identical length from a previous
+          account can NEVER pass as a match!
+        - Retries up to 5 times mixing zero-focus WM_CHAR and foreground atomic Ctrl+V clipboard paste.
+        - Returns True iff the final value is verified; False if verification failed.
+        """
+        for attempt in range(5):
+            win = self.ensure_app_connected() if focus_main else None
+            cur_before = self._read_edit_value(ctrl)
+            if verify_len and not is_password and self._edit_matches(cur_before, value, False):
+                return True
+
+            # For passwords: PROVE the box is 100% empty (0 chars) before typing/pasting!
+            if is_password and verify_len:
+                if not self._clear_edit_to_empty(ctrl, win, focus_main):
+                    time.sleep(0.35)
+                    continue
+
+            # 1. Focus the exact edit box directly inside WebView2 via PostMessage click + UIA set_focus
+            if focus_main and win is not None and attempt >= 2:
+                self._bring_to_front(win)
+                time.sleep(0.3)
+
+            try:
+                r = ctrl.rectangle()
+                if r.width() > 0 and r.height() > 0:
+                    px, py = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+                    if focus_main and win is not None and attempt < 2:
+                        if not self._post_click_webview(win, px, py):
+                            self._click_physical(px, py)
+                    else:
+                        self._click_physical(px, py)
+                try:
+                    ctrl.set_focus()
+                except Exception:
+                    pass
+            except Exception:
+                try:
+                    ctrl.set_focus()
+                except Exception:
+                    pass
+            time.sleep(0.3)
+
+            # 2. Attempts 0-1 (WebView2): zero-focus WM_CHAR; Attempts 2-3: atomic foreground Ctrl+V paste;
+            #    Attempt 4: final WM_CHAR / UIA ValuePattern fallback.
             if focus_main and win is not None and attempt < 2:
                 cur_now = self._read_edit_value(ctrl) or ""
                 self._post_type_text_webview(win, value, cur_len=max(len(cur_now), 32))
             elif attempt < 4:
                 try:
                     self._send_keys("^a{BACKSPACE}")
-                    time.sleep(0.25)
+                    time.sleep(0.2)
                     if is_password and len(self._read_edit_value(ctrl) or "") > 0 and focus_main and win is not None:
                         cur_now = self._read_edit_value(ctrl) or ""
                         self._post_type_text_webview(win, value, cur_len=max(len(cur_now), 32))
@@ -632,11 +694,12 @@ class VTVLDesktopDriver:
                         pass
 
             if not verify_len:
-                return
+                return True
             cur_after = self._read_edit_value(ctrl)
             if self._edit_matches(cur_after, value, is_password):
-                return
-            time.sleep(0.5)
+                return True
+            time.sleep(0.45)
+        return False
 
     def _find_modal_button(
         self,
@@ -707,7 +770,10 @@ class VTVLDesktopDriver:
         deadline = time.monotonic() + (timeout_sec or self.config.action_timeout_sec)
         while time.monotonic() < deadline:
             txt = self._collect_texts().lower()
-            if not any(b in txt for b in ["đang tải dữ liệu", "đang xử lý", "đang kiểm tra điều kiện giao nộp"]):
+            if not any(
+                b in txt
+                for b in ("đang tải dữ liệu", "đang xử lý", "đang kiểm tra", "đang kết chuyển", "đang đồng bộ")
+            ):
                 break
             time.sleep(0.4)
 
@@ -918,6 +984,7 @@ class VTVLDesktopDriver:
     # ------------------------------------------------------------------
     def step3_login_and_verify(self, unit: UnitInput, preserve_local_if_same_unit: bool = False) -> Dict[str, Any]:
         step = WorkflowStep.STEP_3_DESKTOP_LOGIN.value
+        self._just_synced_unit = None
         self.ensure_app_connected()
         self._dismiss_any_open_modal()
         self._handle_lock_screen_if_present()
@@ -982,38 +1049,54 @@ class VTVLDesktopDriver:
             if u_edit is None or p_edit is None or login_btn is None:
                 raise AutomationError("Không tìm thấy đầy đủ ô Tài khoản / Mật khẩu / nút Đăng nhập trên Desktop App.", step=step)
 
-            # Fill BOTH fields and double-check BOTH simultaneously (in case filling one affected the other)
+            # Fill BOTH fields (proving password box was cleared to 0 first) and double-check BOTH simultaneously!
+            both_filled = False
             for fill_round in range(3):
                 u_edit, p_edit = self._get_login_edits()
                 if u_edit is None or p_edit is None:
                     time.sleep(0.4)
                     continue
-                self._paste_into_edit(u_edit, unit.unit_creds.username, is_password=False)
-                self._paste_into_edit(p_edit, unit.unit_creds.password, is_password=True)
+                u_ok = self._paste_into_edit(u_edit, unit.unit_creds.username, is_password=False)
+                p_ok = self._paste_into_edit(p_edit, unit.unit_creds.password, is_password=True)
+                time.sleep(0.25)
 
                 u_val = self._read_edit_value(u_edit)
                 p_val = self._read_edit_value(p_edit)
-                if self._edit_matches(u_val, unit.unit_creds.username, False) and self._edit_matches(
-                    p_val, unit.unit_creds.password, True
+                if (
+                    u_ok
+                    and p_ok
+                    and self._edit_matches(u_val, unit.unit_creds.username, False)
+                    and self._edit_matches(p_val, unit.unit_creds.password, True)
                 ):
+                    both_filled = True
                     break
                 time.sleep(0.35)
 
-            # Final strict guard: NEVER click 'Đăng nhập' unless BOTH TK and MK are 100% verified!
+            # Final strict guard: NEVER click 'Đăng nhập' unless BOTH TK and MK are 100% verified AND button enabled!
             u_edit, p_edit = self._get_login_edits()
             u_val = self._read_edit_value(u_edit) if u_edit is not None else ""
             p_val = self._read_edit_value(p_edit) if p_edit is not None else ""
-            if not self._edit_matches(u_val, unit.unit_creds.username, False) or not self._edit_matches(
-                p_val, unit.unit_creds.password, True
+            if (
+                not both_filled
+                or not self._edit_matches(u_val, unit.unit_creds.username, False)
+                or not self._edit_matches(p_val, unit.unit_creds.password, True)
             ):
                 raise AutomationError(
                     f"Không điền được đủ Tài khoản/Mật khẩu vào màn hình đăng nhập Desktop App "
                     f"(TK='{u_val or ''}' [{len(u_val or '')}/{len(unit.unit_creds.username)}], "
-                    f"MK len={len(p_val or '')}/{len(unit.unit_creds.password)}).",
+                    f"MK len={len(p_val or '')}/{len(unit.unit_creds.password)}) — hủy bấm Đăng nhập!",
+                    step=step,
+                )
+            login_btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=5.0)
+            if login_btn is None or not login_btn.is_enabled():
+                raise AutomationError(
+                    "Nút 'Đăng nhập' trên Desktop App chưa khả dụng sau khi điền TK/MK.",
                     step=step,
                 )
 
-            self.logger.info(f"[Bước 3] Đã điền đủ TK '{unit.unit_creds.username}' & MK -> bấm 'Đăng nhập'...")
+            self.logger.info(
+                f"[Bước 3] Đã xác minh điền đủ TK '{unit.unit_creds.username}' & MK ({len(unit.unit_creds.password)} ký tự) -> bấm 'Đăng nhập'..."
+            )
             self._click(login_btn)
 
             # Wait up to action_timeout_sec for workspace sidebar ('Nhập 09 biểu') or 'Vào làm việc'
@@ -1026,9 +1109,20 @@ class VTVLDesktopDriver:
                 if self._find_by_type("Button", ["Vào làm việc"], exact=True, timeout_sec=0.1) is not None:
                     logged_in = True
                     break
+                if (
+                    self._find_by_automation_id("vtvl-cur", "Edit") is not None
+                    or self._find_by_automation_id("vtvl-new", "Edit") is not None
+                ):
+                    raise AutomationError(
+                        f"Tài khoản nhập liệu '{unit.unit_creds.username}' đang bị BẮT BUỘC ĐỔI MẬT KHẨU LẦN ĐẦU trên Desktop App. "
+                        f"Hãy chạy Chế độ 1 (Lấy & đổi TK/MK) trước khi nhập liệu!",
+                        step=step,
+                        detail={"no_retry": True},
+                    )
                 txt_low = self._collect_texts().lower()
                 for bad in [
                     "tạm khóa",
+                    "khóa tạm",
                     "bị khóa",
                     "không đúng",
                     "sai mật khẩu",
@@ -1041,7 +1135,10 @@ class VTVLDesktopDriver:
                         raise AutomationError(
                             f"Đăng nhập Desktop App tài khoản '{unit.unit_creds.username}' thất bại ('{bad}').",
                             step=step,
-                            detail={"no_retry": bad in ("tạm khóa", "bị khóa")},
+                            detail={
+                                "no_retry": bad
+                                in ("tạm khóa", "khóa tạm", "bị khóa", "không đúng", "sai mật khẩu", "không tồn tại")
+                            },
                         )
                 time.sleep(0.5)
 
@@ -1656,20 +1753,31 @@ class VTVLDesktopDriver:
         time.sleep(2.5)
 
         # Verify exact Excel filename RIGHT HERE on Step 1 ('Chọn tệp') before clicking 'Tải lên và kiểm tra'
-        # (Step 3 'Xem kết quả' replaces the filename box with the 3 summary cards + 10 sheet tabs!)
-        pre_upload_body = normalize_text(self._collect_texts())
-        if unit.excel_meta.file_name.lower() not in pre_upload_body.lower():
+        # Poll patiently up to 12s for laggy PCs after the Windows File dialog closes.
+        fname_confirmed = False
+        fname_deadline = time.monotonic() + 12.0
+        while time.monotonic() < fname_deadline:
+            pre_upload_body = normalize_text(self._collect_texts())
+            if unit.excel_meta.file_name.lower() in pre_upload_body.lower():
+                fname_confirmed = True
+                break
+            time.sleep(0.5)
+        if not fname_confirmed:
             raise AutomationError(
                 f"Không xác nhận được tên file '{unit.excel_meta.file_name}' sau khi chọn tệp trong 'Nhập từ Excel'.",
                 step=step,
             )
 
-        # Click live-verified validate button: "Tải lên và kiểm tra"
+        # Click live-verified validate button: "Tải lên và kiểm tra" (MUST exist & be enabled!)
         val_btn = self._find_by_type("Button", ["Tải lên và kiểm tra", "Kiểm tra tệp", "Kiểm tra"], timeout_sec=15.0)
-        if val_btn and val_btn.is_enabled():
-            self.logger.info(f"[Bước 6] Đã xác nhận file '{unit.excel_meta.file_name}' -> bấm 'Tải lên và kiểm tra'...")
-            self._click(val_btn)
-            time.sleep(4.0)  # Give laggy app ample time to enter validation state before polling
+        if val_btn is None or not val_btn.is_enabled():
+            raise AutomationError(
+                f"Không tìm thấy hoặc nút 'Tải lên và kiểm tra' đang bị khóa cho file '{unit.excel_meta.file_name}'.",
+                step=step,
+            )
+        self.logger.info(f"[Bước 6] Đã xác nhận file '{unit.excel_meta.file_name}' -> bấm 'Tải lên và kiểm tra'...")
+        self._click(val_btn)
+        time.sleep(3.5)  # Give laggy app ample time to enter validation state before polling
 
         # Wait until Step 3 ('Xem kết quả') finishes rendering:
         # Look for 'Tổng số dòng kiểm tra' + 'Số dòng còn lỗi phải sửa' OR enabled 'Tiếp tục kết chuyển' button.
@@ -1685,6 +1793,18 @@ class VTVLDesktopDriver:
             ]
             body = "\n".join(raw_texts)
             low = body.lower()
+            for net_err in ("lỗi mạng", "mất kết nối", "failed to fetch", "không thể kết nối"):
+                if net_err in low:
+                    raise NetworkError(f"Lỗi mạng khi tải lên và kiểm tra Excel ('{net_err}').", step=step)
+            if any(
+                bad in low
+                for bad in ("tệp không hợp lệ", "không đọc được tệp", "tải lên thất bại", "kiểm tra thất bại")
+            ):
+                raise AutomationError(
+                    f"Hệ thống từ chối file Excel '{unit.excel_meta.file_name}' khi tải lên kiểm tra.",
+                    step=step,
+                    detail={"screen_excerpt": body[:1500]},
+                )
             is_busy = any(b in low for b in ("đang kiểm tra", "đang tải lên", "đang đọc tệp", "đang xử lý"))
             if not is_busy:
                 cand_commit = self._find_by_type(
@@ -1694,6 +1814,14 @@ class VTVLDesktopDriver:
                 )
                 has_summary = "số dòng còn lỗi phải sửa" in low and "tổng số dòng kiểm tra" in low
                 if has_summary or (cand_commit is not None and cand_commit.is_enabled()):
+                    # Re-read once after 0.5s so card numbers finish painting
+                    time.sleep(0.5)
+                    raw_texts = [
+                        normalize_text(t.window_text() or "")
+                        for t in self._query_type("Text")
+                        if (t.window_text() or "").strip()
+                    ]
+                    body = "\n".join(raw_texts)
                     commit_btn = cand_commit
                     break
             time.sleep(1.0)
@@ -1789,6 +1917,8 @@ class VTVLDesktopDriver:
         while time.monotonic() < deadline:
             time.sleep(1.0)
             low = self._collect_texts().lower()
+            if any(b in low for b in ("đang kết chuyển", "đang xử lý", "đang ghi dữ liệu")):
+                continue
             if any(
                 k in low
                 for k in [
@@ -1797,7 +1927,6 @@ class VTVLDesktopDriver:
                     "hoàn tất kết chuyển",
                     "nhập dữ liệu thành công",
                     "đã ghi vào hồ sơ",
-                    "xem hồ sơ",
                     "mở nhập 09 biểu",
                     "đi tới kiểm tra",
                 ]
@@ -1847,16 +1976,26 @@ class VTVLDesktopDriver:
 
         self._navigate_sidebar("Kiểm tra và gửi", step)
         self._wait_idle(self.config.action_timeout_sec)
-        send_txt = normalize_text(self._collect_texts())
-        send_low = send_txt.lower()
 
-        for pat in [r"([1-9]\d*)\s*lỗi\s*(?:phải sửa|chặn)", r"chưa đủ điều kiện", r"không đủ điều kiện", r"còn lỗi chặn"]:
-            if re.search(pat, send_low):
+        # Wait patiently up to 15s for 'Kiểm tra và gửi' readiness verdict to finish computing
+        verdict_deadline = time.monotonic() + 15.0
+        send_txt = ""
+        send_low = ""
+        while time.monotonic() < verdict_deadline:
+            send_txt = normalize_text(self._collect_texts())
+            send_low = send_txt.lower()
+            if any(
+                re.search(pat, send_low)
+                for pat in (r"([1-9]\d*)\s*lỗi\s*(?:phải sửa|chặn)", r"chưa đủ điều kiện", r"không đủ điều kiện", r"còn lỗi chặn")
+            ):
                 raise AutomationError(
                     "Menu 'Kiểm tra và gửi' báo hồ sơ CHƯA đủ điều kiện gửi (còn lỗi chặn). Dừng toàn bộ!",
                     step=step,
                     detail={"screen_excerpt": send_txt[:1500]},
                 )
+            if any(ok in send_low for ok in ("không còn lỗi phải sửa", "đủ điều kiện", "đủ các biểu bắt buộc")):
+                break
+            time.sleep(0.7)
 
         if not any(ok in send_low for ok in ["không còn lỗi phải sửa", "đủ điều kiện", "đủ các biểu bắt buộc"]):
             raise AutomationError(
@@ -1936,6 +2075,14 @@ class VTVLDesktopDriver:
         if confirm_btn is not None:
             self._invoke_button(confirm_btn, focus_main=True)
             time.sleep(2.0)
+            still_modal = self._find_modal_button(
+                ["Xác nhận giao nộp", "Giao nộp hồ sơ", "Giao nộp", "Xác nhận", "Đồng ý"],
+                exclude_ctrl=submit_btn,
+                timeout_sec=1.0,
+            )
+            if still_modal is not None:
+                self._click_physical_ctrl(still_modal, focus_main=True)
+                time.sleep(1.5)
 
         deadline = time.monotonic() + self.config.sync_timeout_sec
         new_receipt = ""
@@ -2201,27 +2348,38 @@ class VTVLDesktopDriver:
             raise RuntimeError("Không tìm thấy nút 'Đăng nhập' trên Desktop App.")
 
         prev_alert = self._read_auth_alert_text(ignore_initial_prompt=False)
+        both_ok = False
         for _ in range(3):
             u_edit, p_edit = self._get_login_edits()
             if u_edit is None or p_edit is None:
                 time.sleep(0.4)
                 continue
-            self._paste_into_edit(u_edit, username, is_password=False)
-            self._paste_into_edit(p_edit, password, is_password=True)
-            if self._edit_matches(self._read_edit_value(u_edit), username, False) and self._edit_matches(
-                self._read_edit_value(p_edit), password, True
+            u_ok = self._paste_into_edit(u_edit, username, is_password=False)
+            p_ok = self._paste_into_edit(p_edit, password, is_password=True)
+            time.sleep(0.25)
+            if (
+                u_ok
+                and p_ok
+                and self._edit_matches(self._read_edit_value(u_edit), username, False)
+                and self._edit_matches(self._read_edit_value(p_edit), password, True)
             ):
+                both_ok = True
                 break
             time.sleep(0.3)
 
         u_edit, p_edit = self._get_login_edits()
         if (
-            u_edit is None
+            not both_ok
+            or u_edit is None
             or p_edit is None
             or not self._edit_matches(self._read_edit_value(u_edit), username, False)
             or not self._edit_matches(self._read_edit_value(p_edit), password, True)
         ):
-            return DesktopAuthScreen.LOGIN, "Không điền đủ TK/MK vào ô đăng nhập Desktop App."
+            return DesktopAuthScreen.LOGIN, "Không điền đủ TK/MK vào ô đăng nhập Desktop App (đã hủy bấm Đăng nhập)."
+
+        login_btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=5.0)
+        if login_btn is None or not login_btn.is_enabled():
+            return DesktopAuthScreen.LOGIN, "Nút 'Đăng nhập' trên Desktop App không khả dụng sau khi điền TK/MK."
 
         self._click(login_btn)
         start = time.monotonic()
@@ -2250,9 +2408,30 @@ class VTVLDesktopDriver:
             return False, DesktopAuthScreen.FORCE_CHANGE_PASSWORD, "Không tìm đủ ô vtvl-cur / vtvl-new / vtvl-re / nút Lưu mật khẩu mới."
 
         prev_alert = self._read_auth_alert_text(ignore_initial_prompt=True)
-        self._paste_into_edit(cur_input, current_password, is_password=True)
-        self._paste_into_edit(new_input, new_password, is_password=True)
-        self._paste_into_edit(re_input, new_password, is_password=True)
+        all_three_ok = False
+        for _ in range(3):
+            c_ok = self._paste_into_edit(cur_input, current_password, is_password=True)
+            n_ok = self._paste_into_edit(new_input, new_password, is_password=True)
+            r_ok = self._paste_into_edit(re_input, new_password, is_password=True)
+            time.sleep(0.25)
+            if (
+                c_ok
+                and n_ok
+                and r_ok
+                and self._edit_matches(self._read_edit_value(cur_input), current_password, True)
+                and self._edit_matches(self._read_edit_value(new_input), new_password, True)
+                and self._edit_matches(self._read_edit_value(re_input), new_password, True)
+            ):
+                all_three_ok = True
+                break
+            time.sleep(0.3)
+
+        if not all_three_ok:
+            return (
+                False,
+                DesktopAuthScreen.FORCE_CHANGE_PASSWORD,
+                "Không điền khớp đủ 3 ô mật khẩu (hiện tại / mới / nhập lại) trên Desktop App — đã hủy bấm Lưu!",
+            )
 
         # Wait up to 6s for 'Lưu mật khẩu mới' to become enabled
         en_deadline = time.monotonic() + 6.0

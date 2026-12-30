@@ -247,31 +247,54 @@ class VTVLWebDriver:
             if not user_in or not pwd_in or not submit_btn:
                 raise AutomationError("Không tìm thấy ô đăng nhập Keycloak trên cổng Web.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
 
+            filled_ok = False
             for _fill_try in range(3):
+                user_in = self._find_first_visible(selector_list(self.selectors, "web", "login", "username"), timeout_ms=8000)
+                pwd_in = self._find_first_visible(selector_list(self.selectors, "web", "login", "password"), timeout_ms=8000)
+                if not user_in or not pwd_in:
+                    time.sleep(0.3)
+                    continue
                 user_in.fill("")
                 user_in.fill(creds.username)
                 pwd_in.fill("")
                 pwd_in.fill(creds.password)
+                # Brief settle to verify React/Keycloak hydration did not wipe inputs
+                time.sleep(0.25)
                 try:
-                    if user_in.input_value() == creds.username and pwd_in.input_value() == creds.password:
+                    u_got = user_in.input_value()
+                    p_got = pwd_in.input_value()
+                    if u_got == creds.username and p_got == creds.password:
+                        filled_ok = True
                         break
-                except Exception:
-                    break
-                time.sleep(0.3)
+                except Exception as exc:
+                    self.logger.warning(f"[Web] Lỗi đọc lại ô TK/MK sau khi điền (lần {_fill_try + 1}/3): {exc}")
+                time.sleep(0.35)
 
+            # Final strict verification: NEVER click 'Đăng nhập' unless BOTH TK & MK match 100%!
+            if not filled_ok:
+                raise AutomationError(
+                    f"Không điền khớp được TK/MK lên form Web Keycloak cho '{creds.username}' sau 3 lần thử — hủy bấm Đăng nhập để tránh sai lượt!",
+                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                )
             try:
                 u_got = user_in.input_value()
                 p_got = pwd_in.input_value()
-                if u_got != creds.username or p_got != creds.password:
-                    raise AutomationError(
-                        f"Không điền khớp được TK/MK lên form Web Keycloak (TK len={len(u_got)}/{len(creds.username)}, MK len={len(p_got)}/{len(creds.password)}).",
-                        step=WorkflowStep.STEP_2_WEB_RETURN.value,
-                    )
-            except AutomationError:
-                raise
-            except Exception:
-                pass
+            except Exception as exc:
+                raise AutomationError(
+                    f"Không thể xác minh nội dung ô TK/MK trước khi bấm Đăng nhập Web: {exc}",
+                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                ) from exc
+            if u_got != creds.username or p_got != creds.password:
+                raise AutomationError(
+                    f"Ô TK/MK trên Web Keycloak bị thay đổi trước khi bấm Đăng nhập (TK len={len(u_got)}/{len(creds.username)}, MK len={len(p_got)}/{len(creds.password)}).",
+                    step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                )
 
+            submit_btn = self._find_first_visible(selector_list(self.selectors, "web", "login", "submit_btn"), timeout_ms=8000)
+            if not submit_btn or submit_btn.is_disabled():
+                raise AutomationError("Nút Đăng nhập trên cổng Web không khả dụng.", step=WorkflowStep.STEP_2_WEB_RETURN.value)
+
+            self.logger.info(f"[Web] Đã xác minh điền đủ TK '{creds.username}' & MK ({len(creds.password)} ký tự) -> bấm 'Đăng nhập'...")
             submit_btn.click()
 
             deadline = time.monotonic() + self.config.action_timeout_sec
@@ -281,13 +304,43 @@ class VTVLWebDriver:
                     self._current_user = creds.username
                     self.logger.info(f"[Web] Đăng nhập thành công tài khoản '{creds.username}' ({self.page.url}).")
                     return
+                cur_url_low = (self.page.url or "").lower()
+                if "required-action" in cur_url_low or "update_password" in cur_url_low:
+                    raise AutomationError(
+                        f"Tài khoản Bí thư '{creds.username}' đang bị hệ thống BẮT BUỘC ĐỔI MẬT KHẨU LẦN ĐẦU. "
+                        f"Hãy chạy Chế độ 1 (Lấy & đổi TK/MK) để đổi mật khẩu trước khi nhập liệu!",
+                        step=WorkflowStep.STEP_2_WEB_RETURN.value,
+                        detail={"no_retry": True},
+                    )
                 body_low = self._safe_body_text().lower()
-                for bad in ["tạm khóa", "bị khóa", "không đúng", "sai mật khẩu", "invalid username", "thất bại"]:
+                for bad in [
+                    "tạm khóa",
+                    "khóa tạm",
+                    "bị khóa",
+                    "account is disabled",
+                    "temporarily disabled",
+                    "không đúng",
+                    "sai mật khẩu",
+                    "invalid username",
+                    "thất bại",
+                ]:
                     if bad in body_low:
                         raise AutomationError(
                             f"Đăng nhập Web tài khoản Bí thư '{creds.username}' thất bại ('{bad}').",
                             step=WorkflowStep.STEP_2_WEB_RETURN.value,
-                            detail={"no_retry": bad in ("tạm khóa", "bị khóa", "không đúng", "sai mật khẩu")},
+                            detail={
+                                "no_retry": bad
+                                in (
+                                    "tạm khóa",
+                                    "khóa tạm",
+                                    "bị khóa",
+                                    "account is disabled",
+                                    "temporarily disabled",
+                                    "không đúng",
+                                    "sai mật khẩu",
+                                    "invalid username",
+                                )
+                            },
                         )
                 time.sleep(0.4)
 

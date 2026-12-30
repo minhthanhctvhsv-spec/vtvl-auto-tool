@@ -181,10 +181,22 @@ class WebSecretaryPasswordChanger:
         if u_loc is None or p_loc is None or s_loc is None:
             return KeycloakScreen.UNKNOWN, "Không tìm thấy ô nhập/nút Đăng nhập trên trang Keycloak."
 
-        u_loc.fill("", timeout=self._action_ms)
-        u_loc.fill(username, timeout=self._action_ms)
-        p_loc.fill("", timeout=self._action_ms)
-        p_loc.fill(password, timeout=self._action_ms)
+        verified = False
+        for _ in range(3):
+            u_loc.fill("", timeout=self._action_ms)
+            u_loc.fill(username, timeout=self._action_ms)
+            p_loc.fill("", timeout=self._action_ms)
+            p_loc.fill(password, timeout=self._action_ms)
+            page.wait_for_timeout(200)
+            try:
+                if u_loc.input_value(timeout=3000) == username and p_loc.input_value(timeout=3000) == password:
+                    verified = True
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(250)
+        if not verified:
+            return KeycloakScreen.LOGIN, "Không điền khớp đủ TK/MK lên form đăng nhập Keycloak (đã hủy bấm Đăng nhập)."
         s_loc.click(timeout=self._action_ms)
 
         next_screen = self._wait_after_submit(page, KeycloakScreen.LOGIN)
@@ -206,10 +218,22 @@ class WebSecretaryPasswordChanger:
         if new_loc is None or cfm_loc is None or btn_loc is None:
             return KeycloakScreen.UNKNOWN, "Không tìm thấy đủ ô Mật khẩu mới / Xác nhận / nút Lưu trên Keycloak."
 
-        new_loc.fill("", timeout=self._action_ms)
-        new_loc.fill(new_password, timeout=self._action_ms)
-        cfm_loc.fill("", timeout=self._action_ms)
-        cfm_loc.fill(new_password, timeout=self._action_ms)
+        verified = False
+        for _ in range(3):
+            new_loc.fill("", timeout=self._action_ms)
+            new_loc.fill(new_password, timeout=self._action_ms)
+            cfm_loc.fill("", timeout=self._action_ms)
+            cfm_loc.fill(new_password, timeout=self._action_ms)
+            page.wait_for_timeout(200)
+            try:
+                if new_loc.input_value(timeout=3000) == new_password and cfm_loc.input_value(timeout=3000) == new_password:
+                    verified = True
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(250)
+        if not verified:
+            return KeycloakScreen.UPDATE_PASSWORD, "Không điền khớp đủ 2 ô Mật khẩu mới trên Keycloak (đã hủy bấm Lưu)."
         btn_loc.click(timeout=self._action_ms)
 
         next_screen = self._wait_after_submit(page, KeycloakScreen.UPDATE_PASSWORD)

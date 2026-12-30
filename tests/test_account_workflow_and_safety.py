@@ -285,4 +285,89 @@ def test_web_driver_falls_back_to_system_chrome_when_playwright_chromium_missing
     assert drv._page is fake_page
 
 
+def test_desktop_password_paste_requires_clear_to_zero_before_accepting_match(monkeypatch):
+    """CRITICAL login safety test: stale masked dots of identical length MUST NEVER pass as filled!"""
+    import src.desktop_driver as dd_mod
+
+    monkeypatch.setattr(dd_mod.time, "sleep", lambda _s: None)
+    drv = VTVLDesktopDriver(RunConfig(), logging.getLogger("test_pwd_clear"))
+    drv.ensure_app_connected = MagicMock(return_value=MagicMock())
+    drv._bring_to_front = MagicMock()
+    drv._post_click_webview = MagicMock(return_value=True)
+    drv._click_physical = MagicMock()
+    drv._send_keys = MagicMock()
+
+    # Case 1: Box is stuck with 15 stale masked dots and NEVER clears -> MUST return False!
+    stuck_ctrl = MagicMock()
+    stuck_ctrl.rectangle.return_value = MagicMock(left=0, top=0, right=100, bottom=30, width=lambda: 100, height=lambda: 30)
+    drv._read_edit_value = MagicMock(return_value="•" * 15)
+    drv._post_type_text_webview = MagicMock(return_value=True)
+    assert drv._paste_into_edit(stuck_ctrl, "MatKhauMau@2026", is_password=True) is False
+
+    # Case 2: Box clears to 0 first, then receives all 15 chars -> MUST return True!
+    state = {"val": "•" * 15}
+    drv._read_edit_value = MagicMock(side_effect=lambda _c: state["val"])
+
+    def fake_type(_win, text, cur_len=0):
+        state["val"] = "" if text == "" else ("•" * len(text))
+        return True
+
+    drv._post_type_text_webview = MagicMock(side_effect=fake_type)
+    assert drv._paste_into_edit(stuck_ctrl, "MatKhauMau@2026", is_password=True) is True
+
+
+def test_web_login_refuses_click_when_credentials_not_verified(monkeypatch):
+    """CRITICAL login safety test: BOTH VTVLWebDriver and WebSecretaryPasswordChanger MUST refuse
+    to click Login if input_value() does not match 100% or fails to read!
+    """
+    import src.web_driver as wd_mod
+    from src.account_models import KeycloakScreen
+    from src.models import AutomationError, Credentials
+
+    monkeypatch.setattr(wd_mod.time, "sleep", lambda _s: None)
+    drv = wd_mod.VTVLWebDriver(RunConfig(), logging.getLogger("test_web_login_guard"))
+    drv.start = MagicMock()
+    drv._wait_network_idle = MagicMock()
+    drv._is_on_login_page = MagicMock(return_value=True)
+    fake_page = MagicMock()
+    fake_page.url = "https://kekhaivtvl.dcs.vn/auth/realms/vtvl/protocol/openid-connect/auth"
+    drv._page = fake_page
+
+    user_in = MagicMock()
+    user_in.input_value.return_value = "pheduyet_xamau"
+    pwd_in = MagicMock()
+    pwd_in.input_value.return_value = ""  # Password failed to stick!
+    submit_btn = MagicMock()
+    submit_btn.is_disabled.return_value = False
+
+    def fake_find(cands, timeout_ms=5000):
+        joined = " ".join(cands).lower()
+        if "username" in joined:
+            return user_in
+        if "password" in joined:
+            return pwd_in
+        return submit_btn
+
+    drv._find_first_visible = MagicMock(side_effect=fake_find)
+
+    with pytest.raises(AutomationError, match="hủy bấm Đăng nhập"):
+        drv.ensure_logged_in(Credentials("pheduyet_xamau", "MatKhauMau@2026#"))
+    submit_btn.click.assert_not_called()
+
+    # Also verify WebSecretaryPasswordChanger refuses click when password input is short
+    changer = WebSecretaryPasswordChanger(logger=logging.getLogger("test_wpc_guard"))
+    changer._detect_screen = MagicMock(return_value=KeycloakScreen.LOGIN)
+    u_loc = MagicMock()
+    u_loc.input_value.return_value = "pheduyet_xamau"
+    p_loc = MagicMock()
+    p_loc.input_value.return_value = "partial"
+    s_loc = MagicMock()
+    changer._first_visible = MagicMock(side_effect=[u_loc, p_loc, s_loc])
+    sc, err = changer._fill_and_submit_login(MagicMock(), "pheduyet_xamau", "MatKhauMau@2026#")
+    assert sc == KeycloakScreen.LOGIN
+    assert "hủy bấm Đăng nhập" in err
+    s_loc.click.assert_not_called()
+
+
+
 

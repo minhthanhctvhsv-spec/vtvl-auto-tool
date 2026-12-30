@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.bridge.status_label_signal.connect(self.lbl_stats_set_safe)
 
         self._validated_units: List[UnitInput] = []
+        self._validated_data_root: str = ""
         self._preview_issues: list = []
         self._excluded_folders: set = set()
         self._state_manager: Optional[StateManager] = None
@@ -861,6 +862,9 @@ class MainWindow(QMainWindow):
         if not excel_path:
             return
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -903,6 +907,9 @@ class MainWindow(QMainWindow):
         if not excel_path:
             return
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -943,6 +950,9 @@ class MainWindow(QMainWindow):
         if not excel_path:
             return
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -1003,6 +1013,9 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -1076,6 +1089,9 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager and self._state_manager and self._queue_manager
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -1205,6 +1221,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def _on_preview_queue(self) -> None:
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None and self._state_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -1239,6 +1258,7 @@ class MainWindow(QMainWindow):
     def _on_preview_done(self, valid_units: List[UnitInput], issues: list) -> None:
         self._set_controls_running(False)
         self._validated_units = valid_units
+        self._validated_data_root = self.ed_data_dir.text().strip()
         self._preview_issues = issues
         if self._current_mode != AppMode.ACCOUNT_SETUP:
             self._configure_queue_table_headers()
@@ -1427,6 +1447,9 @@ class MainWindow(QMainWindow):
         if self._is_busy:
             return
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager and self._state_manager and self._queue_manager
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
@@ -1505,6 +1528,9 @@ class MainWindow(QMainWindow):
             return
 
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager and self._state_manager and self._queue_manager
 
@@ -1735,6 +1761,9 @@ class MainWindow(QMainWindow):
 
     def _on_health_check(self) -> None:
         cfg = self._collect_config()
+        if self._validated_units and self._validated_data_root and self._validated_data_root != cfg.data_root_dir:
+            self._validated_units = []
+            self._excluded_folders.clear()
         self._init_managers()
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
