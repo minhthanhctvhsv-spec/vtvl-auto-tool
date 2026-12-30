@@ -52,7 +52,7 @@ from .models import (
     UnitInput,
 )
 from .password_strategy import PasswordStrategy, is_non_credential_login_error
-from .validator import normalize_text, periods_match, unit_names_match
+from .validator import contains_exact_unit_code, normalize_text, periods_match, unit_names_match
 
 GN_RECEIPT_REGEX = re.compile(r"\bGN-\d{4}-[A-Z0-9._-]+\b", re.IGNORECASE)
 RECEIPT_REGEX = re.compile(
@@ -904,7 +904,7 @@ class VTVLDesktopDriver:
     def verify_logged_in_unit_context(self, unit: UnitInput, step: str) -> None:
         self._handle_lock_screen_if_present()
         txt = normalize_text(self._collect_texts())
-        has_code = unit.unit_code.upper() in txt.upper()
+        has_code = contains_exact_unit_code(txt, unit.unit_code)
         has_name = unit_names_match(unit.excel_meta.unit_name, txt)
         if not has_code and not has_name:
             raise AutomationError(
@@ -938,7 +938,7 @@ class VTVLDesktopDriver:
         if not self._is_on_login_screen():
             cur_text = normalize_text(self._collect_texts())
             same_user = self._current_user == unit.unit_creds.username
-            same_unit = (unit.unit_code.upper() in cur_text.upper()) or unit_names_match(unit.excel_meta.unit_name, cur_text)
+            same_unit = contains_exact_unit_code(cur_text, unit.unit_code) or unit_names_match(unit.excel_meta.unit_name, cur_text)
             same_period = periods_match(cur_text, self.config.period_label)
             if preserve_local_if_same_unit and same_unit and same_period:
                 self._current_user = unit.unit_creds.username
@@ -1056,7 +1056,7 @@ class VTVLDesktopDriver:
         enter_btn = self._find_by_type("Button", ["Vào làm việc"], exact=True, timeout_sec=2.0)
         if enter_btn:
             screen_txt = normalize_text(self._collect_texts())
-            if unit.unit_code.upper() not in screen_txt.upper() and not unit_names_match(unit.excel_meta.unit_name, screen_txt):
+            if not contains_exact_unit_code(screen_txt, unit.unit_code) and not unit_names_match(unit.excel_meta.unit_name, screen_txt):
                 raise AutomationError(
                     f"Tài khoản '{unit.unit_creds.username}' đăng nhập NHẦM ĐƠN VỊ! "
                     f"Kỳ vọng '{unit.unit_code} - {unit.excel_meta.unit_name}'.",
@@ -1078,7 +1078,7 @@ class VTVLDesktopDriver:
             self._wait_idle(15)
 
         ws_text = normalize_text(self._collect_texts())
-        if unit.unit_code.upper() not in ws_text.upper() and not unit_names_match(unit.excel_meta.unit_name, ws_text):
+        if not contains_exact_unit_code(ws_text, unit.unit_code) and not unit_names_match(unit.excel_meta.unit_name, ws_text):
             raise AutomationError(
                 f"Đơn vị đang mở trên Desktop App KHÔNG KHỚP '{unit.unit_code} - {unit.excel_meta.unit_name}'.",
                 step=step,

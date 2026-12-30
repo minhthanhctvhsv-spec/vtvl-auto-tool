@@ -27,7 +27,14 @@ from .models import (
     UnitInput,
 )
 from .selectors import load_selectors, selector_list
-from .validator import extract_core_unit_name, normalize_text, normalize_vn_tone_and_abbrevs, unit_names_match
+from .validator import (
+    UNIT_CODE_REGEX,
+    contains_exact_unit_code,
+    extract_core_unit_name,
+    normalize_text,
+    normalize_vn_tone_and_abbrevs,
+    unit_names_match,
+)
 
 VERSION_REGEX = re.compile(r"\bV\d+\b", re.IGNORECASE)
 UNIT_CODE_IN_ROW_REGEX = re.compile(r"[A-ZĐ]{1,4}-[A-Z0-9]+(?:\.[A-Z0-9]+)*", re.IGNORECASE)
@@ -364,12 +371,11 @@ class VTVLWebDriver:
 
     def _scan_visible_tr_for_code(self, unit_code: str) -> Optional[Locator]:
         rows = self.page.locator("table tbody tr")
-        target_up = unit_code.upper()
         for i in range(rows.count()):
             r = rows.nth(i)
             try:
                 txt = normalize_text(r.inner_text())
-                if target_up in txt.upper():
+                if contains_exact_unit_code(txt, unit_code):
                     return r
             except Exception:
                 continue
@@ -488,7 +494,7 @@ class VTVLWebDriver:
             )
 
         row_text = normalize_text(row.inner_text())
-        if unit.unit_code.upper() not in row_text.upper():
+        if not contains_exact_unit_code(row_text, unit.unit_code):
             raise AutomationError(f"Dòng không khớp mã đơn vị '{unit.unit_code}': {row_text[:200]}", step=step)
         if not unit_names_match(unit.excel_meta.unit_name, row_text):
             raise AutomationError(
@@ -598,10 +604,12 @@ class VTVLWebDriver:
                             lbl_txt = normalize_text(lbl.inner_text())
                             if not lbl_txt:
                                 continue
-                            if (
-                                unit.unit_code.upper() in lbl_txt.upper()
-                                or unit_names_match(unit.excel_meta.unit_name, lbl_txt)
-                            ):
+                            has_any_code = UNIT_CODE_REGEX.search(lbl_txt) is not None
+                            if has_any_code:
+                                matched = contains_exact_unit_code(lbl_txt, unit.unit_code)
+                            else:
+                                matched = unit_names_match(unit.excel_meta.unit_name, lbl_txt)
+                            if matched:
                                 matches.append((lbl_txt, lbl))
                         except Exception:
                             continue
@@ -742,7 +750,7 @@ class VTVLWebDriver:
                 )
 
             row_text = normalize_text(row.inner_text())
-            if unit.unit_code.upper() not in row_text.upper() or not unit_names_match(unit.excel_meta.unit_name, row_text):
+            if not contains_exact_unit_code(row_text, unit.unit_code) or not unit_names_match(unit.excel_meta.unit_name, row_text):
                 raise AutomationError(
                     f"Thông tin đơn vị trong Hàng chờ phê duyệt không khớp '{unit.unit_code} - {unit.excel_meta.unit_name}': {row_text[:200]}",
                     step=step,

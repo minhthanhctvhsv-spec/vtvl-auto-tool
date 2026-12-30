@@ -340,3 +340,36 @@ def test_hdnd_subboards_and_generic_template_col_c(tmp_path: Path):
     with pytest.raises(ValueError, match="nhiều tên đơn vị khác nhau"):
         validate_unit_folder(f_mix)
 
+
+def test_exact_unit_code_parent_vs_child_and_web_desktop_matching():
+    """Regression test: parent code 'QH-T01X00562.00' MUST NOT match child 'QH-T01X00562.00.U001',
+    and unit_names_match MUST match noisy Web table rows and full Desktop Dashboard texts!
+    """
+    from src.validator import contains_exact_unit_code, unit_names_match
+
+    # Exact unit code boundary checks
+    assert not contains_exact_unit_code("Ban Kinh tế - Ngân sách QH-T01X00562.00.U001 - Chưa tạo", "QH-T01X00562.00")
+    assert not contains_exact_unit_code("Ban Văn hóa - Xã hội QH-T01X00562.00.U002 - Chưa tạo", "QH-T01X00562.00")
+    assert not contains_exact_unit_code("Phòng Kinh tế CP-T01X00562.00.M002 - Chưa tạo", "CP-T01X00562.00")
+    assert contains_exact_unit_code("Hội đồng nhân dân xã Thuận An QH-T01X00562.00 V146 Đã phê duyệt Xem hồ sơ", "QH-T01X00562.00")
+    assert contains_exact_unit_code("Đảng ủy xã Thuận An Đ-T01X00562.00 V182 Đã phê duyệt", "Đ-T01X00562.00")
+    assert not contains_exact_unit_code("Ban Xây dựng Đảng Đ-T01X00562.00.U002 Chưa tạo", "Đ-T01X00562.00")
+    assert contains_exact_unit_code("GN-2025-02-QH-T01X00562.00-V146", "QH-T01X00562.00")
+
+    # Noisy Web table row with code + version + status + action button
+    web_row = "Hội đồng nhân dân xã Thuận An QH-T01X00562.00 V146 Đã phê duyệt Xem hồ sơ"
+    assert unit_names_match("HĐND xã Thuận An", web_row)
+    assert unit_names_match("Hoi dong nhan dan xa Thuan An", web_row)
+    assert not unit_names_match("HĐND xã Gia Lâm", web_row)
+
+    # Full noisy Desktop App Dashboard text
+    desktop_text = (
+        "Trang làm việc Chào đồng chí Hội đồng nhân dân xã Thuận An "
+        "Hội đồng nhân dân xã Thuận An · Kỳ cập nhật dữ liệu đã kê khai 01/10/2025 - 30/9/2026 "
+        "Nhiệm vụ 27 Hồ sơ của tôi Hội đồng nhân dân xã Thuận An Đã gửi cấp trên"
+    )
+    assert unit_names_match("HĐND xã Thuận An", desktop_text)
+    assert unit_names_match("Hoi dong nhan dan xa Thuan An", desktop_text)
+    assert not unit_names_match("HĐND xã Gia Lâm", desktop_text)
+
+

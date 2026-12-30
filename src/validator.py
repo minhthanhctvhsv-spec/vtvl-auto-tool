@@ -64,47 +64,74 @@ _TRAILING_LOCALITY_REGEX = re.compile(
 )
 
 _UNICODE_EXPLICIT_LOCALITY_REGEX = re.compile(
-    r"\b(?:xã(?!\s+hội\b|\s+viên\b)|phường|thị\s+trấn)\s+([^()\-–—,/]+)",
+    r"\b(?:xã(?!\s+hội\b|\s+viên\b|\s+duyệt\b|\s+phường\b)|phường|thị\s+trấn)\s+([^()\-–—,/•|:\n]+)",
     re.IGNORECASE,
 )
 _ASCII_EXPLICIT_LOCALITY_REGEX = re.compile(
-    r"\b(?:xa(?!\s+hoi\b|\s+vien\b)|phuong|thi\s+tran)\s+([a-z][a-z0-9\s]*)",
+    r"\b(?:xa(?!\s+hoi\b|\s+vien\b|\s+duyet\b|\s+phuong\b)|phuong|thi\s+tran)\s+([a-z][a-z0-9\s]*)",
     re.IGNORECASE,
 )
 _LOCALITY_ADMIN_TAIL_REGEX = re.compile(
-    r"\s+\b(?:tp|thanh\s+pho|tinh|huyen|quan|thi\s+xa|ha\s+noi)\b.*$",
+    r"\s+\b(?:tp|thanh\s+pho|tinh|huyen|quan|thi\s+xa|ha\s+noi|"
+    r"ky\s+cap\s+nhat|da\s+phe\s+duyet|cho\s+phe\s+duyet|yeu\s+cau\s+bo\s+sung|"
+    r"da\s+tra|bi\s+tra|chua\s+tao|xem\s+ho\s+so|tra\s+lai|phe\s+duyet|"
+    r"ho\s+so|nhiem\s+vu|da\s+gui|can\s+bo|nguoi\s+phe\s+duyet|trang\s+lam\s+viec)\b.*$",
     re.IGNORECASE,
 )
 _GENERIC_LOCALITY_PLACEHOLDERS = frozenset({
     "", "xa", "phuong", "thi tran", "cap xa", "cac xa", "cac phuong",
-    "cac xa phuong", "tp ha noi", "ha noi",
+    "cac xa phuong", "tp ha noi", "ha noi", "duyet", "duyet dang uy",
 })
 
 
-def extract_explicit_locality(value: str) -> str:
-    """Extract normalized ASCII commune/ward proper name (e.g. 'gia lam', 'thuong cat') when explicitly
-    stated after 'xã'/'phường'/'thị trấn'. Returns '' if no specific locality is named.
+def contains_exact_unit_code(text: str, unit_code: str) -> bool:
+    """Return True iff `text` contains `unit_code` as a complete standalone code token.
 
-    Uses strict Unicode keywords whenever the input contains Vietnamese diacritics so words like
-    'Đan Phượng' or 'Phương' are never mistaken for 'phường', and ignores phrases like 'Xã hội'.
+    Prevents parent unit codes like 'QH-T01X00562.00' (HĐND xã) from falsely matching
+    child sub-unit codes like 'QH-T01X00562.00.U001' (Ban Kinh tế - Ngân sách) or '.M002'.
+    """
+    code = (unit_code or "").strip()
+    if not code or not text:
+        return False
+    pattern = re.compile(
+        r"(?<![A-ZĐ0-9.])" + re.escape(code) + r"(?![A-ZĐ0-9]|\.[A-ZĐ0-9])",
+        re.IGNORECASE,
+    )
+    return pattern.search(text) is not None
+
+
+def extract_explicit_localities(value: str) -> List[str]:
+    """Extract all normalized ASCII commune/ward proper names (e.g. ['gia lam'], ['thuan an'])
+    explicitly stated after 'xã'/'phường'/'thị trấn'.
+
+    Replaces unit codes and V-versions with commas first so trailing Web/Desktop status labels
+    ('QH-T01X00562.00 V146 Đã phê duyệt') never bleed into the locality name.
+    Uses strict Unicode keywords whenever diacritics are present so words like 'Đan Phượng'
+    are never mistaken for 'phường', and ignores phrases like 'Xã hội' / 'xã duyệt'.
     """
     raw = normalize_vn_tone_and_abbrevs(value)
     if not raw:
-        return ""
-    cleaned = UNIT_CODE_REGEX.sub(" ", raw)
-    cleaned = re.sub(r"\bv\d+\b", " ", cleaned, flags=re.IGNORECASE)
+        return []
+    cleaned = UNIT_CODE_REGEX.sub(" , ", raw)
+    cleaned = re.sub(r"\bv\d+\b", " , ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
     has_diacritics = cleaned != strip_vietnamese_accents(cleaned)
     pattern = _UNICODE_EXPLICIT_LOCALITY_REGEX if has_diacritics else _ASCII_EXPLICIT_LOCALITY_REGEX
-    matches = list(pattern.finditer(cleaned))
-    for m in reversed(matches):
+    results: List[str] = []
+    for m in pattern.finditer(cleaned):
         loc = strip_vietnamese_accents(m.group(1))
         loc = re.sub(r"[^a-z0-9]+", " ", loc).strip()
         loc = _LOCALITY_ADMIN_TAIL_REGEX.sub("", loc).strip()
-        if loc and loc not in _GENERIC_LOCALITY_PLACEHOLDERS:
-            return loc
-    return ""
+        if loc and loc not in _GENERIC_LOCALITY_PLACEHOLDERS and loc not in results:
+            results.append(loc)
+    return results
+
+
+def extract_explicit_locality(value: str) -> str:
+    """Return the last explicit locality name found in `value`, or '' if none."""
+    locs = extract_explicit_localities(value)
+    return locs[-1] if locs else ""
 
 # Internal departments/boards or generic city-wide template names that legitimately appear
 # in '1. A1_NhiemVu' column C inside a single commune/ward unit's workbook (especially HĐND/UBND/Đảng ủy).
@@ -234,11 +261,11 @@ def unit_names_match(name_a: str, name_b: str) -> bool:
     if not a_full or not b_full:
         return False
 
-    # Safety guard: if BOTH strings explicitly state a commune/ward name and they DIFFER
+    # Safety guard: if BOTH strings explicitly state commune/ward name(s) and have ZERO overlap
     # (e.g., 'Hội đồng nhân dân xã Gia Lâm' vs 'Hội đồng nhân dân xã Bình Minh'), NEVER match!
-    a_loc = extract_explicit_locality(name_a)
-    b_loc = extract_explicit_locality(name_b)
-    if a_loc and b_loc and a_loc != b_loc:
+    a_locs = extract_explicit_localities(name_a)
+    b_locs = extract_explicit_localities(name_b)
+    if a_locs and b_locs and not (set(a_locs) & set(b_locs)):
         return False
 
     if a_full == b_full or a_full in b_full or b_full in a_full:
