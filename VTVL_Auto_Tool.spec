@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [('assets', 'assets')]
 binaries = []
 hiddenimports = ['win32api', 'win32gui', 'win32con', 'win32clipboard', 'win32process', 'pywintypes', 'pythoncom', 'comtypes.stream', 'PIL.ImageGrab']
 hiddenimports += collect_submodules('pywinauto')
@@ -39,6 +39,7 @@ exe = EXE(
     strip=False,
     upx=True,
     console=False,
+    icon='assets/vtvl_logo.ico',
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

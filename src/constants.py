@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 
 APP_TITLE = "VTVL Auto Tool — Tự động hóa xử lý hồ sơ kê khai VTVL"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 GITHUB_REPO = "minhthanhctvhsv-spec/vtvl-auto-tool"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 DEFAULT_ADMIN_USERS_URL = "https://kekhaivtvl.dcs.vn/nguoi-dung"
@@ -31,6 +31,21 @@ def get_app_base_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def get_asset_path(filename: str) -> Path:
+    """Locate a bundled asset (e.g. vtvl_logo.png / vtvl_logo.ico) in dev or frozen PyInstaller mode."""
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / filename)
+    base = get_app_base_dir()
+    candidates.append(base / "assets" / filename)
+    candidates.append(base / "_internal" / "assets" / filename)
+    for cand in candidates:
+        if cand.exists():
+            return cand
+    return candidates[0]
 
 
 def detect_default_desktop_exe() -> str:

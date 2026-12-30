@@ -1,4 +1,4 @@
-"""Self-updater powered by GitHub Releases (safe, preserves DU_LIEU, BAO_CAO, and config.json)."""
+"""Self-updater powered by GitHub Releases (safe, never overwrites while running, auto-restarts new version)."""
 import json
 import os
 import re
@@ -162,6 +162,7 @@ def download_and_stage_update(
 ) -> Tuple[Path, bool]:
     """Download and verify the update archive into %TEMP%/vtvl_auto_update.
     Returns (extracted_app_root, is_frozen_exe_mode).
+    NEVER modifies any file in the live application directory.
     """
     is_frozen = bool(getattr(sys, "frozen", False))
     dl_url = release.portable_zip_url if is_frozen else (release.source_zip_url or release.portable_zip_url)
@@ -191,70 +192,171 @@ def download_and_stage_update(
     return payload_root, is_frozen
 
 
+def apply_source_update_directory(payload_root: Path, target_dir: Path) -> Path:
+    """Copy updated files from `payload_root` into `target_dir` while strictly preserving user data & config."""
+    app_dir = target_dir.resolve()
+    for item in payload_root.iterdir():
+        if item.name in PRESERVED_NAMES or item.name.startswith("."):
+            continue
+        dest = app_dir / item.name
+        if item.is_dir():
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            shutil.copytree(item, dest)
+        else:
+            shutil.copy2(item, dest)
+    return app_dir
+
+
+def _resolve_relaunch_command(app_dir: Path, is_frozen: bool) -> Tuple[Path, str]:
+    """Return (executable_path, optional_args) to relaunch the updated application cleanly."""
+    if is_frozen:
+        return app_dir / "VTVL_Auto_Tool.exe", ""
+    py_exe = Path(sys.executable).resolve()
+    pyw_cand = py_exe.with_name("pythonw.exe")
+    if pyw_cand.exists():
+        py_exe = pyw_cand
+    return py_exe, f'"{app_dir / "main.py"}"'
+
+
+def build_windows_updater_script(
+    payload_root: Path,
+    app_dir: Path,
+    pid: int,
+    is_frozen: bool,
+    relaunch_exe: Optional[Path] = None,
+    relaunch_args: Optional[str] = None,
+    cleanup_dir: Optional[Path] = None,
+) -> str:
+    """Build a detached Windows batch updater that:
+      1. Waits until the exact old PID has completely exited (exact CSV match — zero false positives).
+      2. ABORTS cleanly if the old app is still running after timeout (NEVER overwrites a running app!).
+      3. Applies updated files while preserving DU_LIEU, BAO_CAO, config.json, .chrome-debug-profile, .venv.
+      4. Automatically launches the new version with working directory set to app_dir.
+    """
+    app_dir = app_dir.resolve()
+    payload_root = payload_root.resolve()
+    if relaunch_exe is None or relaunch_args is None:
+        default_exe, default_args = _resolve_relaunch_command(app_dir, is_frozen)
+        relaunch_exe = relaunch_exe or default_exe
+        relaunch_args = default_args if relaunch_args is None else relaunch_args
+
+    lines = [
+        "@echo off",
+        "title Dang cap nhat VTVL Auto Tool...",
+        "chcp 65001 >nul",
+        "echo =============================================================",
+        "echo   VTVL AUTO TOOL — TU DONG CAP NHAT PHIEN BAN MOI",
+        "echo =============================================================",
+        "echo [1/3] Dang cho phan mem cu dong hoan toan (khong ghi de khi dang chay)...",
+        f"set PID={int(pid)}",
+        "set /a COUNT=0",
+        ":WAIT_LOOP",
+        'tasklist /FI "PID eq %PID%" /FO CSV /NH 2>nul | findstr /C:",\\"%PID%\\"," >nul',
+        "if not errorlevel 1 (",
+        "  set /a COUNT+=1",
+        "  if %COUNT% GEQ 45 goto ABORT_STILL_RUNNING",
+        "  ping 127.0.0.1 -n 2 >nul",
+        "  goto WAIT_LOOP",
+        ")",
+        "rem Cho them 1 giay de Windows giai phong hoan toan tep DLL/EXE",
+        "ping 127.0.0.1 -n 2 >nul",
+        "echo [2/3] Dang cai dat phien ban moi (giu nguyen DU_LIEU, BAO_CAO, config.json)...",
+    ]
+
+    if is_frozen:
+        lines.extend([
+            f'if exist "{payload_root / "_internal"}" (',
+            f'  robocopy "{payload_root / "_internal"}" "{app_dir / "_internal"}" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS >nul',
+            "  if errorlevel 8 goto COPY_FAILED",
+            ")",
+            f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS '
+            "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git _internal "
+            "/XF config.json selectors_override.json >nul",
+            "if errorlevel 8 goto COPY_FAILED",
+        ])
+    else:
+        lines.extend([
+            f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NC /NS '
+            "/XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git __pycache__ "
+            "/XF config.json selectors_override.json >nul",
+            "if errorlevel 8 goto COPY_FAILED",
+        ])
+
+    if cleanup_dir is not None:
+        lines.append(f'rmdir /S /Q "{cleanup_dir.resolve()}" >nul 2>nul')
+
+    launch_line = (
+        f'start "" /D "{app_dir}" "{relaunch_exe}" {relaunch_args}'.rstrip()
+        if relaunch_args
+        else f'start "" /D "{app_dir}" "{relaunch_exe}"'
+    )
+    lines.extend([
+        "echo [3/3] Cap nhat thanh cong! Dang tu dong mo lai VTVL Auto Tool...",
+        f'cd /d "{app_dir}"',
+        launch_line,
+        "ping 127.0.0.1 -n 2 >nul",
+        "exit /b 0",
+        "",
+        ":ABORT_STILL_RUNNING",
+        "echo.",
+        "echo [HUY CAP NHAT] Phan mem cu van dang chay nen da huy ghi de de bao ve du lieu!",
+        "echo Vui long dong het cua so VTVL Auto Tool roi chay lai thao tac cap nhat.",
+        "pause",
+        "exit /b 2",
+        "",
+        ":COPY_FAILED",
+        "echo.",
+        "echo [LOI CAP NHAT] Khong the ghi tep phien ban moi (co the tep dang bi khoa).",
+        "echo Vui long dong het cua so VTVL Auto Tool va thu lai.",
+        "pause",
+        "exit /b 1",
+        "",
+    ])
+    return "\r\n".join(lines)
+
+
 def launch_self_update_and_exit_script(
     payload_root: Path,
     is_frozen: bool,
     target_dir: Optional[Path] = None,
+    spawn_updater: bool = True,
 ) -> Path:
-    """Apply update safely (preserving DU_LIEU, BAO_CAO, config.json, selectors_override.json):
-    - In frozen .exe mode: spawns a detached Windows .bat updater that waits for current PID to exit,
-      replaces VTVL_Auto_Tool.exe + _internal + docs, and relaunches VTVL_Auto_Tool.exe.
-    - In Python source mode: copies updated source files (src/, main.py, docs, tests/) directly.
-    Returns path to the update helper script (or target_dir in source mode).
+    """Spawn a detached Windows updater script that waits for the current app process to exit
+    completely BEFORE overwriting files (never updates while running), then automatically
+    relaunches the updated application (both frozen .exe and Python source modes).
+
+    Returns the path to the generated updater script.
     """
     app_dir = (target_dir or get_app_base_dir()).resolve()
-
-    if not is_frozen:
-        # Source mode: safe in-place copy of code/docs while skipping user data & venv
-        for item in payload_root.iterdir():
-            if item.name in PRESERVED_NAMES or item.name.startswith("."):
-                continue
-            dest = app_dir / item.name
-            if item.is_dir():
-                if dest.exists():
-                    shutil.rmtree(dest, ignore_errors=True)
-                shutil.copytree(item, dest)
-            else:
-                shutil.copy2(item, dest)
-        return app_dir
-
-    # Frozen .exe mode: generate batch updater that waits for current exe to exit, copies files, relaunches
+    payload_root = payload_root.resolve()
     pid = os.getpid()
-    stage_root = payload_root.parent.parent
-    bat_path = stage_root / "apply_vtvl_update.bat"
-    exe_path = app_dir / "VTVL_Auto_Tool.exe"
 
-    # Use robocopy with /XD (exclude dirs) and /XF (exclude files) so user data is 100% untouched!
-    bat_content = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "echo Dang cap nhat VTVL Auto Tool, vui long cho trong giay lat...\r\n"
-        f"set PID={pid}\r\n"
-        "set /a COUNT=0\r\n"
-        ":WAIT_LOOP\r\n"
-        'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  set /a COUNT+=1\r\n"
-        "  if %COUNT% GEQ 25 goto DO_COPY\r\n"
-        "  ping 127.0.0.1 -n 2 >nul\r\n"
-        "  goto WAIT_LOOP\r\n"
-        ")\r\n"
-        ":DO_COPY\r\n"
-        f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git /XF config.json selectors_override.json >nul\r\n'
-        "if %ERRORLEVEL% GEQ 8 (\r\n"
-        "  echo Cap nhat that bai! Vui long dong het cua so VTVL_Auto_Tool.exe va thu lai.\r\n"
-        "  pause\r\n"
-        "  exit /b 1\r\n"
-        ")\r\n"
-        "echo Cap nhat thanh cong! Dang mo lai VTVL Auto Tool...\r\n"
-        f'start "" "{exe_path}"\r\n'
-        "exit /b 0\r\n"
+    # Place the .bat script in %TEMP%/vtvl_auto_update so it is never inside app_dir or payload_root
+    stage_parent = Path(tempfile.gettempdir()) / "vtvl_auto_update"
+    stage_parent.mkdir(parents=True, exist_ok=True)
+    bat_path = stage_parent / "apply_vtvl_update.bat"
+
+    cleanup_dir: Optional[Path] = None
+    try:
+        if stage_parent.resolve() in payload_root.parents:
+            cleanup_dir = stage_parent / "extracted"
+    except Exception:
+        cleanup_dir = None
+
+    bat_content = build_windows_updater_script(
+        payload_root=payload_root,
+        app_dir=app_dir,
+        pid=pid,
+        is_frozen=is_frozen,
+        cleanup_dir=cleanup_dir,
     )
     bat_path.write_text(bat_content, encoding="utf-8")
 
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(bat_path)],
-        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-        close_fds=True,
-    )
+    if spawn_updater:
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(bat_path)],
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            close_fds=True,
+        )
     return bat_path

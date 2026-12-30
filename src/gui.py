@@ -1,18 +1,21 @@
-"""PySide6 Windows GUI for VTVL Auto Tool v2.0.0 (3 unified modes + 100% local Excel)."""
+"""PySide6 Windows GUI for VTVL Auto Tool v2.2.0 (3 unified modes, 2/3-tier, modern UX & safe auto-updater)."""
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 import threading
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -23,6 +26,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -49,6 +53,7 @@ from .constants import (
     UnitStatus,
     WorkflowStep,
     get_app_base_dir,
+    get_asset_path,
 )
 from .desktop_driver import VTVLDesktopDriver
 from .excel_matcher import (
@@ -101,7 +106,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_TITLE} (v{APP_VERSION})")
-        self.resize(1420, 900)
+        self.resize(1380, 860)
+        self.setMinimumSize(1120, 680)
+        self._load_app_icon()
 
         self.config: RunConfig = load_config()
         self.bridge = WorkerBridge()
@@ -131,16 +138,185 @@ class MainWindow(QMainWindow):
         self._account_engine: Optional[AccountWorkflowEngine] = None
         self._worker_thread: Optional[threading.Thread] = None
         self._is_busy = False
+        self._updating_now = False
         self._current_mode: AppMode = AppMode.DATA_ENTRY
         self._hierarchy_levels: int = 2
         self._last_match_report: Optional[MatchReport] = None
 
+        self._apply_modern_theme()
         self._build_ui()
         self._load_config_into_ui()
 
         # Emergency stop global hotkey Ctrl+Shift+Q
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+Q"), self)
         shortcut.activated.connect(self._on_emergency_stop)
+
+    def _load_app_icon(self) -> None:
+        for fname in ("vtvl_logo.png", "vtvl_logo.ico"):
+            p = get_asset_path(fname)
+            if p.exists():
+                icon = QIcon(str(p))
+                if not icon.isNull():
+                    self.setWindowIcon(icon)
+                    app = QApplication.instance()
+                    if app is not None:
+                        app.setWindowIcon(icon)
+                    return
+
+    def _apply_modern_theme(self) -> None:
+        self.setStyleSheet(
+            """
+            QMainWindow {
+                background-color: #F3F6FA;
+            }
+            QWidget {
+                font-family: 'Segoe UI', 'Arial', sans-serif;
+                font-size: 9.5pt;
+                color: #1E293B;
+            }
+            QFrame#topBarFrame {
+                background-color: #FFFFFF;
+                border: 1px solid #DCE3EE;
+                border-radius: 9px;
+            }
+            QFrame#guideBanner {
+                background-color: #EFF6FF;
+                border: 1px solid #BFDBFE;
+                border-left: 4px solid #1D4ED8;
+                border-radius: 6px;
+            }
+            QFrame#modePill {
+                background-color: #F1F5F9;
+                border: 1px solid #CBD5E1;
+                border-radius: 7px;
+            }
+            QFrame#tierPill {
+                background-color: #E0F2FE;
+                border: 1px solid #7DD3FC;
+                border-radius: 7px;
+            }
+            QFrame#tableCard, QFrame#logCard {
+                background-color: #FFFFFF;
+                border: 1px solid #DCE3EE;
+                border-radius: 8px;
+            }
+            QGroupBox {
+                background-color: #FFFFFF;
+                border: 1px solid #DCE3EE;
+                border-radius: 8px;
+                margin-top: 9px;
+                padding: 10px 10px 8px 10px;
+                font-weight: bold;
+                color: #132B5E;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                subcontrol-position: top left;
+                left: 12px;
+                padding: 0 6px;
+                background-color: #FFFFFF;
+                color: #132B5E;
+            }
+            QLineEdit, QSpinBox, QComboBox {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 5px;
+                padding: 4px 8px;
+                min-height: 20px;
+                color: #0F172A;
+            }
+            QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+                border: 1.5px solid #2563EB;
+                background-color: #FFFFFF;
+            }
+            QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {
+                background-color: #F1F5F9;
+                color: #94A3B8;
+            }
+            QPushButton {
+                background-color: #FFFFFF;
+                border: 1px solid #CBD5E1;
+                border-radius: 6px;
+                padding: 5px 11px;
+                color: #1E293B;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #F1F5F9;
+                border-color: #94A3B8;
+            }
+            QPushButton:pressed {
+                background-color: #E2E8F0;
+            }
+            QPushButton:disabled {
+                background-color: #F1F5F9;
+                color: #94A3B8;
+                border-color: #E2E8F0;
+            }
+            QCheckBox {
+                spacing: 6px;
+                color: #1E293B;
+            }
+            QProgressBar {
+                border: 1px solid #CBD5E1;
+                border-radius: 7px;
+                background-color: #E2E8F0;
+                text-align: center;
+                font-weight: bold;
+                color: #0F172A;
+                min-height: 18px;
+                max-height: 18px;
+            }
+            QProgressBar::chunk {
+                background-color: #1D4ED8;
+                border-radius: 6px;
+            }
+            QTableWidget {
+                background-color: #FFFFFF;
+                alternate-background-color: #F8FAFC;
+                border: none;
+                gridline-color: #E2E8F0;
+                selection-background-color: #DBEAFE;
+                selection-color: #0F172A;
+            }
+            QTableWidget::item {
+                padding: 4px 6px;
+            }
+            QHeaderView::section {
+                background-color: #132B5E;
+                color: #FFFFFF;
+                font-weight: bold;
+                padding: 6px 6px;
+                border: none;
+                border-right: 1px solid #264585;
+            }
+            QPlainTextEdit#liveLogBox {
+                background-color: #0F172A;
+                color: #E2E8F0;
+                border: none;
+                border-bottom-left-radius: 7px;
+                border-bottom-right-radius: 7px;
+                padding: 6px 8px;
+            }
+            QSplitter::handle {
+                background-color: #CBD5E1;
+                height: 4px;
+                border-radius: 2px;
+            }
+            """
+        )
+
+    def _is_work_active(self) -> bool:
+        """Return True if ANY automation/account/update task is currently active."""
+        if self._is_busy or self._updating_now:
+            return True
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            return True
+        if self._engine is not None and self._engine.is_running:
+            return True
+        if self._account_engine is not None and self._account_engine.is_running:
+            return True
+        return False
 
     def lbl_stats_set_safe(self, text: str) -> None:
         self.lbl_stats.setText(text)
@@ -155,59 +331,106 @@ class MainWindow(QMainWindow):
         root_layout.setContentsMargins(10, 8, 10, 10)
         root_layout.setSpacing(7)
 
-        # ==== ROW 0: Unified Mode Bar + Secretary Toggle + Update ====
+        # ==== ROW 0: Brand Logo + Unified Mode Bar + Tier Selector + Safe Update ====
         top_bar = QFrame()
         top_bar.setObjectName("topBarFrame")
-        top_bar.setFrameShape(QFrame.Shape.StyledPanel)
-        top_bar.setStyleSheet("#topBarFrame { background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; }")
         top_lay = QHBoxLayout(top_bar)
-        top_lay.setContentsMargins(10, 6, 10, 6)
-        top_lay.setSpacing(8)
+        top_lay.setContentsMargins(10, 7, 10, 7)
+        top_lay.setSpacing(10)
+
+        # Brand badge with custom transparent logo
+        brand_wrap = QWidget()
+        brand_lay = QHBoxLayout(brand_wrap)
+        brand_lay.setContentsMargins(0, 0, 4, 0)
+        brand_lay.setSpacing(8)
+
+        self.lbl_logo = QLabel()
+        self.lbl_logo.setFixedSize(38, 38)
+        self.lbl_logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_path = get_asset_path("vtvl_logo.png")
+        if logo_path.exists():
+            pm = QPixmap(str(logo_path))
+            if not pm.isNull():
+                self.lbl_logo.setPixmap(
+                    pm.scaled(38, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
+        brand_lay.addWidget(self.lbl_logo)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(1)
+        title_top = QHBoxLayout()
+        title_top.setContentsMargins(0, 0, 0, 0)
+        title_top.setSpacing(6)
+        lbl_brand = QLabel("VTVL Auto Tool")
+        lbl_brand.setStyleSheet("font-size: 11.5pt; font-weight: bold; color: #132B5E;")
+        lbl_ver = QLabel(f"v{APP_VERSION}")
+        lbl_ver.setStyleSheet(
+            "background-color: #E0E7FF; color: #1E3A8A; font-size: 8pt; font-weight: bold; "
+            "padding: 1px 6px; border-radius: 9px;"
+        )
+        title_top.addWidget(lbl_brand)
+        title_top.addWidget(lbl_ver)
+        title_top.addStretch()
+        lbl_sub = QLabel("Tự động hóa kê khai VTVL")
+        lbl_sub.setStyleSheet("font-size: 8pt; color: #64748B;")
+        title_col.addLayout(title_top)
+        title_col.addWidget(lbl_sub)
+        brand_lay.addLayout(title_col)
+        top_lay.addWidget(brand_wrap)
+
+        # Vertical hairline separator
+        sep0 = QFrame()
+        sep0.setFrameShape(QFrame.Shape.VLine)
+        sep0.setStyleSheet("color: #E2E8F0;")
+        top_lay.addWidget(sep0)
+
+        # Mode segmented selector
+        mode_pill = QFrame()
+        mode_pill.setObjectName("modePill")
+        mode_pill_lay = QHBoxLayout(mode_pill)
+        mode_pill_lay.setContentsMargins(6, 3, 4, 3)
+        mode_pill_lay.setSpacing(4)
 
         lbl_mode = QLabel("Chế độ:")
-        lbl_mode_font = lbl_mode.font()
-        lbl_mode_font.setBold(True)
-        lbl_mode.setFont(lbl_mode_font)
-        top_lay.addWidget(lbl_mode)
+        lbl_mode.setStyleSheet("font-weight: bold; color: #334155;")
+        mode_pill_lay.addWidget(lbl_mode)
 
         self.mode_btn_group = QButtonGroup(self)
         self.mode_btn_group.setExclusive(True)
         self._mode_buttons: dict[AppMode, QPushButton] = {}
         mode_btn_style = (
-            "QPushButton { padding: 6px 14px; font-weight: bold; border: 1px solid #94A3B8; "
-            "border-radius: 4px; background-color: #FFFFFF; color: #1E293B; } "
+            "QPushButton { padding: 5px 12px; font-weight: bold; border: 1px solid transparent; "
+            "border-radius: 5px; background-color: transparent; color: #334155; } "
             "QPushButton:checked { background-color: #1D4ED8; color: #FFFFFF; border-color: #1E40AF; } "
-            "QPushButton:hover:!checked { background-color: #E2E8F0; }"
+            "QPushButton:hover:!checked { background-color: #E2E8F0; color: #0F172A; }"
         )
         for m in (AppMode.ACCOUNT_SETUP, AppMode.DATA_ENTRY, AppMode.FULL_PIPELINE):
-            btn = QPushButton(APP_MODE_LABELS[m])
+            btn = QPushButton(APP_MODE_LABELS[m].replace("&", "&&"))
             btn.setCheckable(True)
             btn.setStyleSheet(mode_btn_style)
             btn.clicked.connect(lambda _chk, mode=m: self._set_mode(mode))
             self.mode_btn_group.addButton(btn)
             self._mode_buttons[m] = btn
-            top_lay.addWidget(btn)
+            mode_pill_lay.addWidget(btn)
+        top_lay.addWidget(mode_pill)
 
-        top_lay.addSpacing(8)
+        # Tier segmented selector (2 cấp vs 3 cấp)
         tier_pill = QFrame()
         tier_pill.setObjectName("tierPill")
-        tier_pill.setStyleSheet("#tierPill { background-color: #DBEAFE; border: 1px solid #60A5FA; border-radius: 5px; }")
         tier_pill_lay = QHBoxLayout(tier_pill)
-        tier_pill_lay.setContentsMargins(8, 3, 6, 3)
-        tier_pill_lay.setSpacing(5)
+        tier_pill_lay.setContentsMargins(8, 3, 4, 3)
+        tier_pill_lay.setSpacing(4)
 
         lbl_tier = QLabel("Loại cấp:")
-        tier_font = lbl_tier.font()
-        tier_font.setBold(True)
-        lbl_tier.setFont(tier_font)
-        lbl_tier.setStyleSheet("color: #1E3A8A;")
+        lbl_tier.setStyleSheet("font-weight: bold; color: #0C4A6E;")
         tier_pill_lay.addWidget(lbl_tier)
 
         tier_btn_style = (
-            "QPushButton { padding: 4px 10px; font-weight: bold; border: 1px solid #93C5FD; "
-            "border-radius: 4px; background-color: #FFFFFF; color: #1E3A8A; } "
+            "QPushButton { padding: 5px 10px; font-weight: bold; border: 1px solid transparent; "
+            "border-radius: 5px; background-color: rgba(255,255,255,0.75); color: #0C4A6E; } "
             "QPushButton:checked { background-color: #0369A1; color: #FFFFFF; border-color: #075985; } "
-            "QPushButton:hover:!checked { background-color: #EFF6FF; }"
+            "QPushButton:hover:!checked { background-color: #FFFFFF; }"
         )
         self.tier_btn_group = QButtonGroup(self)
         self.tier_btn_group.setExclusive(True)
@@ -237,18 +460,35 @@ class MainWindow(QMainWindow):
 
         top_lay.addStretch()
 
-        self.btn_update = QPushButton("Cập nhật phần mềm")
+        self.btn_update = QPushButton("↻ Cập nhật")
+        self.btn_update.setToolTip(
+            "Kiểm tra & tải bản cập nhật mới từ GitHub.\n"
+            "An toàn tuyệt đối: chặn cập nhật khi đang chạy, tải xong sẽ TỰ TẮT phần mềm, cài bản mới rồi TỰ MỞ LẠI "
+            "(giữ nguyên 100% DU_LIEU, BAO_CAO, config.json)."
+        )
         self.btn_update.setStyleSheet(
-            "QPushButton { background-color: #00695C; color: white; font-weight: bold; padding: 5px 10px; border-radius: 4px; } "
-            "QPushButton:disabled { background-color: #8FB8B2; }"
+            "QPushButton { background-color: #0F766E; color: white; font-weight: bold; padding: 6px 12px; border: none; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #115E59; } "
+            "QPushButton:disabled { background-color: #94A3B8; color: #F8FAFC; }"
         )
         self.btn_update.clicked.connect(self._on_check_update)
         top_lay.addWidget(self.btn_update)
 
         root_layout.addWidget(top_bar)
 
+        # ==== ROW 0.5: Contextual 1-line Quick Guide Banner ====
+        guide_bar = QFrame()
+        guide_bar.setObjectName("guideBanner")
+        guide_lay = QHBoxLayout(guide_bar)
+        guide_lay.setContentsMargins(10, 5, 10, 5)
+        self.lbl_guide = QLabel("")
+        self.lbl_guide.setStyleSheet("color: #1E3A8A; font-size: 9pt;")
+        self.lbl_guide.setWordWrap(True)
+        guide_lay.addWidget(self.lbl_guide)
+        root_layout.addWidget(guide_bar)
+
         # ==== ROW 1: Card A — Account Excel & Unordered Excel Source Folder (Modes 1 & 3) ====
-        self.acc_box = QGroupBox("Nguồn Excel tài khoản & Thư mục file kê khai (100% Excel cục bộ)")
+        self.acc_box = QGroupBox("Nguồn Excel tài khoản && Thư mục file kê khai (100% Excel cục bộ)")
         acc_form = QFormLayout(self.acc_box)
         acc_form.setContentsMargins(10, 8, 10, 8)
         acc_form.setSpacing(6)
@@ -257,13 +497,16 @@ class MainWindow(QMainWindow):
         self.ed_acc_excel.setPlaceholderText("Chọn file Excel danh sách tài khoản (.xlsx — hỗ trợ mẫu gọn mới & mẫu A:AA cũ)...")
         btn_pick_acc = QPushButton("Chọn file...")
         btn_pick_acc.clicked.connect(self._pick_account_excel)
-        btn_create_tpl = QPushButton("Tạo Excel mẫu")
-        btn_create_tpl.setStyleSheet("QPushButton { background-color: #059669; color: white; font-weight: bold; padding: 4px 10px; }")
+        btn_create_tpl = QPushButton("+ Tạo Excel mẫu")
+        btn_create_tpl.setStyleSheet(
+            "QPushButton { background-color: #059669; color: white; font-weight: bold; border: none; padding: 5px 10px; } "
+            "QPushButton:hover { background-color: #047857; }"
+        )
         btn_create_tpl.clicked.connect(self._on_create_template_xlsx)
         btn_open_acc = QPushButton("Mở Excel")
         btn_open_acc.clicked.connect(self._on_open_account_excel)
         acc_form.addRow(
-            "File Excel tài khoản (.xlsx):",
+            "File Excel tài khoản:",
             self._hbox(self.ed_acc_excel, btn_pick_acc, btn_create_tpl, btn_open_acc),
         )
 
@@ -273,17 +516,25 @@ class MainWindow(QMainWindow):
         self.btn_pick_excel_src.clicked.connect(
             lambda: self._pick_dir(self.ed_excel_src_dir, "Chọn thư mục chứa các file Excel kê khai lộn xộn")
         )
-        self.btn_match_now = QPushButton("Ghép & Đối soát → DU_LIEU")
-        self.btn_match_now.setStyleSheet("QPushButton { background-color: #7C3AED; color: white; font-weight: bold; padding: 4px 10px; }")
+        self.btn_match_now = QPushButton("Ghép && Đối soát → DU_LIEU")
+        self.btn_match_now.setStyleSheet(
+            "QPushButton { background-color: #7C3AED; color: white; font-weight: bold; border: none; padding: 5px 10px; } "
+            "QPushButton:hover { background-color: #6D28D9; }"
+        )
         self.btn_match_now.clicked.connect(self._on_reconcile_and_materialize)
         self.row_excel_src_widget = self._hbox(self.ed_excel_src_dir, self.btn_pick_excel_src, self.btn_match_now)
         self.lbl_excel_src = QLabel("Thư mục Excel kê khai:")
         acc_form.addRow(self.lbl_excel_src, self.row_excel_src_widget)
 
         self.lbl_upper_sec = QLabel("TK Bí thư Cấp trên (3 cấp):")
+        self.lbl_upper_sec.setStyleSheet("font-weight: bold; color: #0369A1;")
         self.ed_upper_secretary = QLineEdit()
         self.ed_upper_secretary.setPlaceholderText(
-            "TK_bi_thu_cap_tren | MatKhau — chỉ điền khi ghép file 3 cấp từ Excel (Chế độ 2 đọc trực tiếp dòng 1 thong_tin.txt)"
+            "VD: pheduyet_tinh | MatKhauTinh123 — dùng khi ghép file 3 cấp từ Excel (Chế độ 2 đọc trực tiếp dòng 1 thong_tin.txt)"
+        )
+        self.ed_upper_secretary.setStyleSheet(
+            "QLineEdit { border: 1.5px solid #38BDF8; background-color: #F0F9FF; } "
+            "QLineEdit:focus { border: 1.5px solid #0284C7; background-color: #FFFFFF; }"
         )
         acc_form.addRow(self.lbl_upper_sec, self.ed_upper_secretary)
 
@@ -291,7 +542,7 @@ class MainWindow(QMainWindow):
         acc_opts.addWidget(QLabel("Lọc Xã/phường:"))
         self.ed_filter_ward = QLineEdit()
         self.ed_filter_ward.setPlaceholderText("Để trống = chạy tất cả")
-        self.ed_filter_ward.setMaximumWidth(240)
+        self.ed_filter_ward.setMaximumWidth(220)
         acc_opts.addWidget(self.ed_filter_ward)
 
         self.chk_acc_retry = QCheckBox("Chạy lại dòng lỗi")
@@ -310,73 +561,144 @@ class MainWindow(QMainWindow):
 
         root_layout.addWidget(self.acc_box)
 
-        # ==== ROW 2: Card B — Data Entry Config (Modes 2 & 3) ====
-        self.cfg_box = QGroupBox("Cấu hình Nhập liệu & vận hành (DU_LIEU / BAO_CAO / Desktop App)")
-        cfg_grid = QHBoxLayout(self.cfg_box)
-        cfg_grid.setContentsMargins(10, 8, 10, 8)
+        # ==== ROW 2: Card B — Compact Workspace Config + Collapsible Advanced Settings (Modes 2 & 3) ====
+        self.cfg_box = QGroupBox("Thư mục dữ liệu && Kỳ kê khai")
+        cfg_outer = QVBoxLayout(self.cfg_box)
+        cfg_outer.setContentsMargins(10, 6, 10, 8)
+        cfg_outer.setSpacing(6)
 
-        left_form = QFormLayout()
+        # Essential 1-row quick config (always visible, compact & clean)
+        ess_row = QHBoxLayout()
+        ess_row.setSpacing(10)
+
+        ess_row.addWidget(QLabel("Thư mục DU_LIEU:"))
         self.ed_data_dir = QLineEdit()
+        self.ed_data_dir.setPlaceholderText("Chọn thư mục chứa các thư mục con đơn vị...")
         btn_data = QPushButton("Chọn...")
         btn_data.clicked.connect(lambda: self._pick_dir(self.ed_data_dir, "Chọn thư mục DU_LIEU"))
-        left_form.addRow("Thư mục DU_LIEU:", self._hbox(self.ed_data_dir, btn_data))
+        btn_open_data = QPushButton("Mở")
+        btn_open_data.setToolTip("Mở thư mục DU_LIEU trong Windows Explorer")
+        btn_open_data.clicked.connect(self._on_open_data_dir)
+        ess_row.addWidget(self.ed_data_dir, 3)
+        ess_row.addWidget(btn_data)
+        ess_row.addWidget(btn_open_data)
 
+        ess_row.addSpacing(8)
+        ess_row.addWidget(QLabel("Kỳ kê khai:"))
+        self.ed_period = QLineEdit()
+        self.ed_period.setPlaceholderText("VD: Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026")
+        ess_row.addWidget(self.ed_period, 2)
+        cfg_outer.addLayout(ess_row)
+
+        # Second compact strip: key safety checkbox + Advanced Settings toggle
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(12)
+        self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → ghi log, chuyển đơn vị khác")
+        self.chk_chrome = QCheckBox("Dùng Google Chrome cài sẵn")
+        self.chk_headless = QCheckBox("Chạy ẩn trình duyệt Web")
+        sub_row.addWidget(self.chk_continue_on_error)
+        sub_row.addWidget(self.chk_chrome)
+        sub_row.addWidget(self.chk_headless)
+        sub_row.addStretch()
+
+        self.btn_toggle_advanced = QPushButton("⚙ Cài đặt nâng cao (BAO_CAO, App, Web, Timeout) ▸")
+        self.btn_toggle_advanced.setCheckable(True)
+        self.btn_toggle_advanced.setChecked(False)
+        self.btn_toggle_advanced.setStyleSheet(
+            "QPushButton { background-color: #F8FAFC; color: #334155; border: 1px solid #CBD5E1; "
+            "border-radius: 5px; padding: 3px 10px; font-size: 8.5pt; } "
+            "QPushButton:checked { background-color: #EFF6FF; color: #1D4ED8; border-color: #93C5FD; }"
+        )
+        self.btn_toggle_advanced.toggled.connect(self._on_toggle_advanced_settings)
+        sub_row.addWidget(self.btn_toggle_advanced)
+        cfg_outer.addLayout(sub_row)
+
+        # Collapsible Advanced Settings panel (hidden by default so table gets maximum space!)
+        self.advanced_panel = QFrame()
+        self.advanced_panel.setObjectName("advancedPanel")
+        self.advanced_panel.setStyleSheet(
+            "QFrame#advancedPanel { background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; }"
+        )
+        adv_grid = QHBoxLayout(self.advanced_panel)
+        adv_grid.setContentsMargins(10, 8, 10, 8)
+        adv_grid.setSpacing(14)
+
+        left_adv = QFormLayout()
+        left_adv.setSpacing(6)
         self.ed_report_dir = QLineEdit()
         btn_rep = QPushButton("Chọn...")
         btn_rep.clicked.connect(lambda: self._pick_dir(self.ed_report_dir, "Chọn thư mục BAO_CAO"))
-        left_form.addRow("Thư mục BAO_CAO:", self._hbox(self.ed_report_dir, btn_rep))
+        left_adv.addRow("Thư mục BAO_CAO:", self._hbox(self.ed_report_dir, btn_rep))
 
         self.ed_desktop_exe = QLineEdit()
         btn_exe = QPushButton("Chọn...")
         btn_exe.clicked.connect(self._pick_exe)
-        left_form.addRow("File Kê khai VTVL (.exe):", self._hbox(self.ed_desktop_exe, btn_exe))
+        left_adv.addRow("File Kê khai VTVL (.exe):", self._hbox(self.ed_desktop_exe, btn_exe))
 
         self.ed_web_url = QLineEdit()
-        left_form.addRow("URL Cổng Web:", self.ed_web_url)
+        left_adv.addRow("URL Cổng Web:", self.ed_web_url)
 
-        right_form = QFormLayout()
-        self.ed_period = QLineEdit()
-        self.ed_period.setPlaceholderText("VD: Kỳ cập nhật kê khai 01/10/2025 – 30/09/2026")
-        right_form.addRow("Kỳ kê khai (theo đợt):", self.ed_period)
-
+        right_adv = QFormLayout()
+        right_adv.setSpacing(6)
         self.ed_reason = QLineEdit()
-        right_form.addRow("Lý do trả lại / Giải trình:", self.ed_reason)
+        right_adv.addRow("Lý do trả lại / Giải trình:", self.ed_reason)
 
         nums_row = QHBoxLayout()
+        nums_row.setSpacing(6)
         self.sp_retries = QSpinBox()
         self.sp_retries.setRange(1, 10)
+        self.sp_retries.setMinimumWidth(56)
         self.sp_timeout = QSpinBox()
         self.sp_timeout.setRange(10, 300)
+        self.sp_timeout.setMinimumWidth(64)
         self.sp_stability = QSpinBox()
         self.sp_stability.setRange(2, 60)
+        self.sp_stability.setMinimumWidth(56)
         self.sp_cdp = QSpinBox()
         self.sp_cdp.setRange(1024, 65535)
+        self.sp_cdp.setMinimumWidth(78)
         nums_row.addWidget(QLabel("Thử lại:"))
         nums_row.addWidget(self.sp_retries)
         nums_row.addWidget(QLabel("Timeout(s):"))
         nums_row.addWidget(self.sp_timeout)
-        nums_row.addWidget(QLabel("Chờ thư mục mới(s):"))
+        nums_row.addWidget(QLabel("Chờ thư mục(s):"))
         nums_row.addWidget(self.sp_stability)
         nums_row.addWidget(QLabel("CDP:"))
         nums_row.addWidget(self.sp_cdp)
-        right_form.addRow("Tham số ổn định:", nums_row)
+        nums_row.addStretch()
+        right_adv.addRow("Tham số ổn định:", nums_row)
 
-        opts_row = QHBoxLayout()
-        self.chk_chrome = QCheckBox("Dùng Google Chrome cài sẵn")
-        self.chk_headless = QCheckBox("Chạy ẩn trình duyệt Web")
-        self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → ghi log, chuyển đơn vị khác")
-        opts_row.addWidget(self.chk_chrome)
-        opts_row.addWidget(self.chk_headless)
-        opts_row.addWidget(self.chk_continue_on_error)
-        opts_row.addStretch()
-        right_form.addRow("Tùy chọn chạy:", opts_row)
+        adv_grid.addLayout(left_adv, 1)
+        adv_grid.addLayout(right_adv, 1)
+        self.advanced_panel.setVisible(False)
+        cfg_outer.addWidget(self.advanced_panel)
 
-        cfg_grid.addLayout(left_form, 1)
-        cfg_grid.addLayout(right_form, 1)
         root_layout.addWidget(self.cfg_box)
 
         # ==== ROW 3: Mode-Specific Action Bars + Shared Emergency Stop ====
         action_outer = QHBoxLayout()
+        action_outer.setSpacing(6)
+
+        primary_green = (
+            "QPushButton { background-color: #15803D; color: white; font-weight: bold; border: none; padding: 0 15px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #166534; } "
+            "QPushButton:disabled { background-color: #9EB5A7; color: #F1F5F9; }"
+        )
+        primary_blue = (
+            "QPushButton { background-color: #1D4ED8; color: white; font-weight: bold; border: none; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #1E40AF; } "
+            "QPushButton:disabled { background-color: #9BB5D1; color: #F1F5F9; }"
+        )
+        warn_amber = (
+            "QPushButton { background-color: #B45309; color: white; font-weight: bold; border: none; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #92400E; } "
+            "QPushButton:disabled { background-color: #D2BA96; color: #F1F5F9; }"
+        )
+        step1_style = (
+            "QPushButton { background-color: #FFFFFF; color: #132B5E; font-weight: bold; border: 1.5px solid #132B5E; padding: 0 13px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #EFF6FF; } "
+            "QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #CBD5E1; }"
+        )
 
         # --- Mode 1 Action Buttons ---
         self.bar_mode1 = QWidget()
@@ -384,91 +706,97 @@ class MainWindow(QMainWindow):
         m1_lay.setContentsMargins(0, 0, 0, 0)
         m1_lay.setSpacing(6)
 
-        self.btn_m1_reload = QPushButton("1. Xem trước Excel TK")
+        self.btn_m1_reload = QPushButton("① Xem trước Excel TK")
         self.btn_m1_reload.setMinimumHeight(36)
+        self.btn_m1_reload.setStyleSheet(step1_style)
         self.btn_m1_reload.clicked.connect(self._on_preview_account_excel)
 
-        self.btn_m1_run = QPushButton("2. Bắt đầu Lấy & Đổi TK/MK")
+        self.btn_m1_run = QPushButton("▶ ② Bắt đầu Lấy && Đổi TK/MK")
         self.btn_m1_run.setMinimumHeight(36)
-        self.btn_m1_run.setStyleSheet(
-            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 14px; } "
-            "QPushButton:disabled { background-color: #9EB5A7; }"
-        )
+        self.btn_m1_run.setStyleSheet(primary_green)
         self.btn_m1_run.clicked.connect(self._on_run_mode1_account_setup)
 
         self.btn_m1_resolve = QPushButton("Tự dò TK (F/K)")
         self.btn_m1_resolve.setMinimumHeight(36)
-        self.btn_m1_resolve.setStyleSheet("QPushButton { background-color: #4F46E5; color: white; font-weight: bold; padding: 0 10px; }")
+        self.btn_m1_resolve.setStyleSheet(
+            "QPushButton { background-color: #4F46E5; color: white; font-weight: bold; border: none; padding: 0 12px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #4338CA; } "
+            "QPushButton:disabled { background-color: #A5B4FC; }"
+        )
         self.btn_m1_resolve.clicked.connect(self._on_run_resolve_accounts)
 
         self.btn_m1_org = QPushButton("Lấy Mã cơ quan (/to-chuc)")
         self.btn_m1_org.setMinimumHeight(36)
-        self.btn_m1_org.setStyleSheet("QPushButton { background-color: #D97706; color: white; font-weight: bold; padding: 0 10px; }")
+        self.btn_m1_org.setStyleSheet(warn_amber)
         self.btn_m1_org.clicked.connect(self._on_run_fetch_org_codes)
 
         for b in (self.btn_m1_reload, self.btn_m1_run, self.btn_m1_resolve, self.btn_m1_org):
             m1_lay.addWidget(b)
         action_outer.addWidget(self.bar_mode1)
 
-        # --- Mode 2 Action Buttons (100% of v1.1.1 preserved!) ---
+        # --- Mode 2 Action Buttons (Cleanly grouped primary + utility buttons) ---
         self.bar_mode2 = QWidget()
         m2_lay = QHBoxLayout(self.bar_mode2)
         m2_lay.setContentsMargins(0, 0, 0, 0)
         m2_lay.setSpacing(6)
 
-        self.btn_preview = QPushButton("1. Xem trước & Kiểm tra hàng đợi")
+        self.btn_preview = QPushButton("① Kiểm tra hàng đợi")
+        self.btn_preview.setToolTip("Quét & kiểm tra toàn bộ thư mục con trong DU_LIEU trước khi chạy")
         self.btn_preview.setMinimumHeight(36)
+        self.btn_preview.setStyleSheet(step1_style)
         self.btn_preview.clicked.connect(self._on_preview_queue)
 
-        self.btn_start = QPushButton("2. Bắt đầu / Tiếp tục chạy")
+        self.btn_start = QPushButton("▶ ② Bắt đầu / Tiếp tục")
+        self.btn_start.setToolTip("Chạy tuần tự tất cả đơn vị hợp lệ trong hàng đợi")
         self.btn_start.setMinimumHeight(36)
         self.btn_start.setEnabled(False)
-        self.btn_start.setStyleSheet(
-            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 14px; } "
-            "QPushButton:disabled { background-color: #9EB5A7; }"
-        )
+        self.btn_start.setStyleSheet(primary_green)
         self.btn_start.clicked.connect(self._on_start_run)
 
-        self.btn_run_selected = QPushButton("Chạy đơn vị đang chọn")
+        self.btn_run_selected = QPushButton("▷ Chạy dòng chọn")
+        self.btn_run_selected.setToolTip("Chạy riêng các dòng đang chọn trên bảng (cho phép chọn bước bắt đầu)")
         self.btn_run_selected.setMinimumHeight(36)
         self.btn_run_selected.setEnabled(False)
-        self.btn_run_selected.setStyleSheet(
-            "QPushButton { background-color: #1565C0; color: white; font-weight: bold; padding: 0 12px; } "
-            "QPushButton:disabled { background-color: #9BB5D1; }"
-        )
+        self.btn_run_selected.setStyleSheet(primary_blue)
         self.btn_run_selected.clicked.connect(self._on_run_selected)
 
-        self.btn_remove_selected = QPushButton("Xóa khỏi hàng đợi")
+        self.btn_remove_selected = QPushButton("✕ Bỏ dòng chọn")
+        self.btn_remove_selected.setToolTip("Bỏ đơn vị đang chọn khỏi hàng đợi (không xóa file gốc trong DU_LIEU)")
         self.btn_remove_selected.setMinimumHeight(36)
         self.btn_remove_selected.setEnabled(False)
-        self.btn_remove_selected.setStyleSheet(
-            "QPushButton { background-color: #B26A00; color: white; font-weight: bold; padding: 0 12px; } "
-            "QPushButton:disabled { background-color: #D2BA96; }"
-        )
+        self.btn_remove_selected.setStyleSheet(warn_amber)
         self.btn_remove_selected.clicked.connect(self._on_remove_selected)
 
-        self.btn_rescan = QPushButton("Quét bổ sung hàng đợi")
+        sep_m2 = QFrame()
+        sep_m2.setFrameShape(QFrame.Shape.VLine)
+        sep_m2.setStyleSheet("color: #CBD5E1;")
+
+        self.btn_rescan = QPushButton("↻ Quét mới")
+        self.btn_rescan.setToolTip("Quét bổ sung thư mục đơn vị mới vừa chép vào DU_LIEU")
         self.btn_rescan.setMinimumHeight(36)
         self.btn_rescan.clicked.connect(self._on_manual_rescan)
 
-        self.btn_health = QPushButton("Kiểm tra kết nối Web & App")
+        self.btn_health = QPushButton("⚡ Kiểm tra Web/App")
+        self.btn_health.setToolTip("Kiểm tra kết nối cổng Web và Desktop App Kê khai VTVL")
         self.btn_health.setMinimumHeight(36)
         self.btn_health.clicked.connect(self._on_health_check)
 
-        self.btn_open_report = QPushButton("Mở thư mục BAO_CAO")
+        self.btn_open_report = QPushButton("📂 BAO_CAO")
+        self.btn_open_report.setToolTip("Mở thư mục chứa file báo cáo ket_qua.xlsx, nhật ký và ảnh lỗi")
         self.btn_open_report.setMinimumHeight(36)
         self.btn_open_report.clicked.connect(self._on_open_report_dir)
 
-        for b in (
+        for w in (
             self.btn_preview,
             self.btn_start,
             self.btn_run_selected,
             self.btn_remove_selected,
+            sep_m2,
             self.btn_rescan,
             self.btn_health,
             self.btn_open_report,
         ):
-            m2_lay.addWidget(b)
+            m2_lay.addWidget(w)
         action_outer.addWidget(self.bar_mode2)
 
         # --- Mode 3 Action Buttons (Toàn trình) ---
@@ -477,37 +805,30 @@ class MainWindow(QMainWindow):
         m3_lay.setContentsMargins(0, 0, 0, 0)
         m3_lay.setSpacing(6)
 
-        self.btn_m3_preview = QPushButton("1. Kiểm tra Excel & Đối soát")
+        self.btn_m3_preview = QPushButton("① Kiểm tra && Đối soát")
+        self.btn_m3_preview.setToolTip("Đối soát file Excel tài khoản với thư mục Excel kê khai & ghép vào DU_LIEU")
         self.btn_m3_preview.setMinimumHeight(36)
+        self.btn_m3_preview.setStyleSheet(step1_style)
         self.btn_m3_preview.clicked.connect(self._on_reconcile_and_materialize)
 
-        self.btn_m3_run_full = QPushButton("2. Chạy Toàn trình (Lấy/Đổi MK → Ghép → Nhập liệu)")
+        self.btn_m3_run_full = QPushButton("▶ ② Chạy Toàn trình (Đổi MK → Ghép → Nhập liệu)")
         self.btn_m3_run_full.setMinimumHeight(36)
-        self.btn_m3_run_full.setStyleSheet(
-            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 16px; } "
-            "QPushButton:disabled { background-color: #9EB5A7; }"
-        )
+        self.btn_m3_run_full.setStyleSheet(primary_green)
         self.btn_m3_run_full.clicked.connect(self._on_run_mode3_full_pipeline)
 
-        self.btn_m3_run_sel = QPushButton("Chạy đơn vị đang chọn")
+        self.btn_m3_run_sel = QPushButton("▷ Chạy dòng chọn")
         self.btn_m3_run_sel.setMinimumHeight(36)
         self.btn_m3_run_sel.setEnabled(False)
-        self.btn_m3_run_sel.setStyleSheet(
-            "QPushButton { background-color: #1565C0; color: white; font-weight: bold; padding: 0 12px; } "
-            "QPushButton:disabled { background-color: #9BB5D1; }"
-        )
+        self.btn_m3_run_sel.setStyleSheet(primary_blue)
         self.btn_m3_run_sel.clicked.connect(self._on_run_selected)
 
-        self.btn_m3_remove = QPushButton("Xóa khỏi hàng đợi")
+        self.btn_m3_remove = QPushButton("✕ Bỏ dòng chọn")
         self.btn_m3_remove.setMinimumHeight(36)
         self.btn_m3_remove.setEnabled(False)
-        self.btn_m3_remove.setStyleSheet(
-            "QPushButton { background-color: #B26A00; color: white; font-weight: bold; padding: 0 12px; } "
-            "QPushButton:disabled { background-color: #D2BA96; }"
-        )
+        self.btn_m3_remove.setStyleSheet(warn_amber)
         self.btn_m3_remove.clicked.connect(self._on_remove_selected)
 
-        self.btn_m3_report = QPushButton("Mở thư mục BAO_CAO")
+        self.btn_m3_report = QPushButton("📂 BAO_CAO")
         self.btn_m3_report.setMinimumHeight(36)
         self.btn_m3_report.clicked.connect(self._on_open_report_dir)
 
@@ -517,32 +838,58 @@ class MainWindow(QMainWindow):
 
         action_outer.addStretch()
 
-        self.btn_stop = QPushButton("DỪNG KHẨN CẤP (Ctrl+Shift+Q)")
+        self.btn_stop = QPushButton("■ DỪNG KHẨN CẤP (Ctrl+Shift+Q)")
         self.btn_stop.setMinimumHeight(36)
         self.btn_stop.setEnabled(False)
         self.btn_stop.setStyleSheet(
-            "QPushButton { background-color: #C62828; color: white; font-weight: bold; padding: 0 14px; } "
-            "QPushButton:disabled { background-color: #D9A0A0; }"
+            "QPushButton { background-color: #B91C1C; color: white; font-weight: bold; border: none; padding: 0 14px; border-radius: 6px; } "
+            "QPushButton:hover { background-color: #991B1B; } "
+            "QPushButton:disabled { background-color: #E2B4B4; color: #FFFFFF; }"
         )
         self.btn_stop.clicked.connect(self._on_emergency_stop)
         action_outer.addWidget(self.btn_stop)
 
         root_layout.addLayout(action_outer)
 
-        # ==== ROW 4: KPI Summary & Progress ====
-        kpi_row = QHBoxLayout()
+        # ==== ROW 4 & 5: Splitter — Table Card (Top) + Dark Live Log Card (Bottom) ====
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        # --- Table Card (KPI + Instant Search/Filter + Table) ---
+        table_card = QFrame()
+        table_card.setObjectName("tableCard")
+        tc_lay = QVBoxLayout(table_card)
+        tc_lay.setContentsMargins(0, 0, 0, 0)
+        tc_lay.setSpacing(0)
+
+        kpi_bar = QFrame()
+        kpi_bar.setStyleSheet("QFrame { background-color: #F8FAFC; border-bottom: 1px solid #E2E8F0; border-top-left-radius: 7px; border-top-right-radius: 7px; }")
+        kpi_row = QHBoxLayout(kpi_bar)
+        kpi_row.setContentsMargins(10, 6, 10, 6)
+        kpi_row.setSpacing(8)
+
         self.lbl_stats = QLabel("Sẵn sàng. Chọn chế độ ở thanh trên để bắt đầu.")
-        self.lbl_stats.setStyleSheet("font-weight: bold; color: #1F4E78;")
+        self.lbl_stats.setStyleSheet("font-weight: bold; color: #132B5E;")
+        kpi_row.addWidget(self.lbl_stats, 1)
+
+        self.ed_table_search = QLineEdit()
+        self.ed_table_search.setPlaceholderText("🔍 Tìm nhanh tên đơn vị, mã, xã...")
+        self.ed_table_search.setClearButtonEnabled(True)
+        self.ed_table_search.setFixedWidth(220)
+        self.ed_table_search.textChanged.connect(self._apply_table_filter)
+        kpi_row.addWidget(self.ed_table_search)
+
+        self.cmb_status_filter = QComboBox()
+        self.cmb_status_filter.addItems(["Tất cả trạng thái", "Chờ xử lý", "Đang chạy", "Hoàn thành", "Lỗi"])
+        self.cmb_status_filter.setFixedWidth(135)
+        self.cmb_status_filter.currentIndexChanged.connect(self._apply_table_filter)
+        kpi_row.addWidget(self.cmb_status_filter)
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress.setFixedWidth(240)
-        kpi_row.addWidget(self.lbl_stats, 1)
+        self.progress.setFixedWidth(175)
         kpi_row.addWidget(self.progress)
-        root_layout.addLayout(kpi_row)
-
-        # ==== ROW 5: Splitter — Table (Top) + Live Masked Log (Bottom) ====
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        tc_lay.addWidget(kpi_bar)
 
         self.table = QTableWidget(0, 11)
         self._configure_queue_table_headers()
@@ -550,18 +897,199 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._on_table_context_menu)
+        self.table.cellDoubleClicked.connect(self._on_table_double_clicked)
+        tc_lay.addWidget(self.table, 1)
+
+        # --- Dark Live Log Card ---
+        log_card = QFrame()
+        log_card.setObjectName("logCard")
+        lc_lay = QVBoxLayout(log_card)
+        lc_lay.setContentsMargins(0, 0, 0, 0)
+        lc_lay.setSpacing(0)
+
+        log_hdr = QFrame()
+        log_hdr.setStyleSheet("QFrame { background-color: #1E293B; border-top-left-radius: 7px; border-top-right-radius: 7px; }")
+        lh_lay = QHBoxLayout(log_hdr)
+        lh_lay.setContentsMargins(10, 4, 8, 4)
+        lbl_log_t = QLabel("Nhật ký hoạt động trực tiếp (mật khẩu tự động ẩn)")
+        lbl_log_t.setStyleSheet("color: #CBD5E1; font-weight: bold; font-size: 8.5pt;")
+        lh_lay.addWidget(lbl_log_t)
+        lh_lay.addStretch()
+
+        log_btn_css = (
+            "QPushButton { background-color: #334155; color: #E2E8F0; border: 1px solid #475569; "
+            "border-radius: 4px; padding: 2px 8px; font-size: 8pt; } "
+            "QPushButton:hover { background-color: #475569; }"
+        )
+        btn_clear_log = QPushButton("Xóa nhật ký")
+        btn_clear_log.setStyleSheet(log_btn_css)
+        btn_clear_log.clicked.connect(lambda: self.log_box.clear())
+        btn_open_log = QPushButton("Mở file log")
+        btn_open_log.setStyleSheet(log_btn_css)
+        btn_open_log.clicked.connect(self._on_open_log_file)
+        lh_lay.addWidget(btn_clear_log)
+        lh_lay.addWidget(btn_open_log)
+        lc_lay.addWidget(log_hdr)
 
         self.log_box = QPlainTextEdit()
+        self.log_box.setObjectName("liveLogBox")
         self.log_box.setReadOnly(True)
         self.log_box.setMaximumBlockCount(4000)
         self.log_box.setFont(QFont("Consolas", 9))
+        lc_lay.addWidget(self.log_box, 1)
 
-        splitter.addWidget(self.table)
-        splitter.addWidget(self.log_box)
-        splitter.setSizes([450, 210])
+        splitter.addWidget(table_card)
+        splitter.addWidget(log_card)
+        splitter.setSizes([470, 185])
         root_layout.addWidget(splitter, 1)
+
+    def _on_toggle_advanced_settings(self, expanded: bool) -> None:
+        self.advanced_panel.setVisible(expanded)
+        arrow = "▾" if expanded else "▸"
+        self.btn_toggle_advanced.setText(f"⚙ Cài đặt nâng cao (BAO_CAO, App, Web, Timeout) {arrow}")
+
+    def _on_open_data_dir(self) -> None:
+        path = Path(self.ed_data_dir.text().strip() or str(get_app_base_dir() / "DU_LIEU"))
+        path.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(path))
+
+    def _on_open_log_file(self) -> None:
+        rep_dir = Path(self.ed_report_dir.text().strip() or str(get_app_base_dir() / "BAO_CAO"))
+        log_file = rep_dir / "nhat_ky_chay.log"
+        if log_file.exists():
+            os.startfile(str(log_file))
+        else:
+            QMessageBox.information(self, "Chưa có file nhật ký", f"Chưa có file nhật ký tại:\n{log_file}")
+
+    def _apply_table_filter(self) -> None:
+        query = (self.ed_table_search.text() or "").strip().lower()
+        status_idx = self.cmb_status_filter.currentIndex()
+        is_acc = self._current_mode == AppMode.ACCOUNT_SETUP
+
+        for r in range(self.table.rowCount()):
+            row_texts = []
+            for c in range(self.table.columnCount()):
+                it = self.table.item(r, c)
+                if it is not None:
+                    row_texts.append(it.text().lower())
+            joined = " ".join(row_texts)
+
+            ok_query = (not query) or (query in joined)
+            ok_status = True
+            if status_idx > 0:
+                if is_acc:
+                    st_txt = " ".join(
+                        (self.table.item(r, col).text().lower() if self.table.item(r, col) else "")
+                        for col in (7, 10, 11)
+                    )
+                    if status_idx == 1:  # Chờ xử lý
+                        ok_status = "chờ" in st_txt and "success" not in st_txt
+                    elif status_idx == 2:  # Đang chạy
+                        ok_status = "running" in st_txt or "đang" in st_txt
+                    elif status_idx == 3:  # Hoàn thành
+                        ok_status = "success" in st_txt or "skipped_no_force" in st_txt
+                    elif status_idx == 4:  # Lỗi
+                        ok_status = any(k in st_txt for k in ("fail", "error", "exhaust", "not_found", "ambiguous", "lỗi"))
+                else:
+                    st_cell = self.table.item(r, 7).text().lower() if self.table.item(r, 7) else ""
+                    if status_idx == 1:
+                        ok_status = "chờ" in st_cell
+                    elif status_idx == 2:
+                        ok_status = "đang" in st_cell
+                    elif status_idx == 3:
+                        ok_status = "hoàn thành" in st_cell
+                    elif status_idx == 4:
+                        ok_status = "lỗi" in st_cell or "dừng" in st_cell
+
+            self.table.setRowHidden(r, not (ok_query and ok_status))
+
+    def _on_table_context_menu(self, pos) -> None:
+        if self._current_mode == AppMode.ACCOUNT_SETUP:
+            return
+        idx = self.table.indexAt(pos)
+        if not idx.isValid():
+            return
+        if not self.table.selectionModel().isRowSelected(idx.row()):
+            self.table.selectRow(idx.row())
+
+        menu = QMenu(self)
+        act_run = QAction("▷ Chạy đơn vị đang chọn...", self)
+        act_run.setEnabled((not self._is_busy) and len(self._validated_units) > 0)
+        act_run.triggered.connect(self._on_run_selected)
+
+        act_open = QAction("📂 Mở thư mục đơn vị", self)
+        act_open.triggered.connect(lambda: self._open_row_unit_folder(idx.row()))
+
+        act_del = QAction("✕ Xóa khỏi hàng đợi", self)
+        act_del.setEnabled(not self._is_busy)
+        act_del.triggered.connect(self._on_remove_selected)
+
+        menu.addAction(act_run)
+        menu.addAction(act_open)
+        menu.addSeparator()
+        menu.addAction(act_del)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _on_table_double_clicked(self, row: int, _col: int) -> None:
+        if self._current_mode == AppMode.ACCOUNT_SETUP:
+            return
+        err_item = self.table.item(row, 10)
+        err_txt = err_item.text().strip() if err_item else ""
+        fn_item = self.table.item(row, 1)
+        fn = fn_item.text().strip() if fn_item else ""
+        if err_txt:
+            QMessageBox.information(self, f"Chi tiết ghi chú / lỗi — {fn}", err_txt)
+        else:
+            self._open_row_unit_folder(row)
+
+    def _open_row_unit_folder(self, row: int) -> None:
+        fn_item = self.table.item(row, 1)
+        fn = fn_item.text().strip() if fn_item else ""
+        if not fn:
+            return
+        folder = Path(self.ed_data_dir.text().strip() or str(get_app_base_dir() / "DU_LIEU")) / fn
+        if folder.exists():
+            os.startfile(str(folder))
+
+    def _update_guide_banner(self) -> None:
+        is_3 = self._hierarchy_levels == 3
+        if self._current_mode == AppMode.ACCOUNT_SETUP:
+            tier_note = (
+                "Loại 3 cấp chỉ thêm 1 TK Bí thư Tỉnh cố định khi ghép file ở Chế độ 3 — Chế độ 1 vẫn đổi MK Bí thư Xã & ĐV bình thường."
+                if is_3
+                else "Chọn File Excel tài khoản (.xlsx) → Bấm ① Xem trước → ② Bắt đầu Lấy & Đổi TK/MK (tự mở Chrome Quản trị nếu cần)."
+            )
+            self.lbl_guide.setText(f"<b>Chế độ 1 (Lấy & đổi TK/MK):</b> {tier_note}")
+        elif self._current_mode == AppMode.DATA_ENTRY:
+            if is_3:
+                self.lbl_guide.setText(
+                    "<b>Chế độ 2 (Nhập liệu) · 3 cấp (2 Bí thư):</b> File <code>thong_tin.txt</code> gồm <b>4 dòng</b> "
+                    "(BT Cấp trên | MK → BT Cấp dưới | MK → ĐV | MK → Mã ĐV). "
+                    "Bấm <b>① Kiểm tra hàng đợi</b> → <b>② Bắt đầu / Tiếp tục</b> (chuột phải vào dòng để chạy lẻ hoặc chọn bước)."
+                )
+            else:
+                self.lbl_guide.setText(
+                    "<b>Chế độ 2 (Nhập liệu) · 2 cấp (1 Bí thư):</b> File <code>thong_tin.txt</code> gồm <b>3 dòng</b> "
+                    "(BT | MK → ĐV | MK → Mã ĐV). "
+                    "Bấm <b>① Kiểm tra hàng đợi</b> → <b>② Bắt đầu / Tiếp tục</b> (chuột phải vào dòng để chạy lẻ hoặc chọn bước)."
+                )
+        else:
+            if is_3:
+                self.lbl_guide.setText(
+                    "<b>Chế độ 3 (Toàn trình) · 3 cấp (2 Bí thư):</b> Chọn File Excel TK + Thư mục Excel kê khai + "
+                    "điền 1 dòng <b>TK Bí thư Cấp trên (TK | MK)</b> → Bấm <b>② Chạy Toàn trình</b> (tự đổi MK → ghép 4 dòng → nhập liệu)."
+                )
+            else:
+                self.lbl_guide.setText(
+                    "<b>Chế độ 3 (Toàn trình) · 2 cấp (1 Bí thư):</b> Chọn File Excel TK + Thư mục chứa file Excel kê khai lộn xộn → "
+                    "Bấm <b>① Kiểm tra & Đối soát</b> hoặc <b>② Chạy Toàn trình</b>."
+                )
 
     def _configure_queue_table_headers(self) -> None:
         self.table.setColumnCount(11)
@@ -578,7 +1106,7 @@ class MainWindow(QMainWindow):
             "Trạng thái đóng gói",
             "Lỗi / Ghi chú",
         ])
-        widths = [48, 135, 165, 220, 210, 135, 210, 115, 120, 190]
+        widths = [40, 108, 142, 175, 155, 106, 155, 92, 92, 138]
         for i, w in enumerate(widths):
             self.table.setColumnWidth(i, w)
 
@@ -598,7 +1126,7 @@ class MainWindow(QMainWindow):
             "TT Đổi MK BT",
             "TT Web / Ghi chú",
         ])
-        widths = [46, 52, 145, 215, 160, 175, 105, 120, 155, 105, 120]
+        widths = [40, 46, 120, 175, 138, 148, 92, 104, 130, 92, 104]
         for i, w in enumerate(widths):
             self.table.setColumnWidth(i, w)
 
@@ -636,6 +1164,7 @@ class MainWindow(QMainWindow):
         show_upper_input = (self._hierarchy_levels == 3) and (is_m1 or is_m3)
         self.lbl_upper_sec.setVisible(show_upper_input)
         self.ed_upper_secretary.setVisible(show_upper_input)
+        self._update_guide_banner()
 
         if is_m1:
             self._configure_account_table_headers()
@@ -643,7 +1172,7 @@ class MainWindow(QMainWindow):
                 self._reload_account_excel_table()
             else:
                 self.table.setRowCount(0)
-                self.lbl_stats.setText("Chế độ 1 (Lấy & đổi TK/MK): Chọn File Excel tài khoản (.xlsx) hoặc bấm 'Tạo Excel mẫu'.")
+                self.lbl_stats.setText("Chế độ 1 (Lấy & đổi TK/MK): Chọn File Excel tài khoản (.xlsx) hoặc bấm '+ Tạo Excel mẫu'.")
         else:
             self._configure_queue_table_headers()
             if self._validated_units or self._preview_issues:
@@ -653,9 +1182,9 @@ class MainWindow(QMainWindow):
             else:
                 self.table.setRowCount(0)
                 if is_m2:
-                    self.lbl_stats.setText("Chế độ 2 (Nhập liệu): Bấm '1. Xem trước & Kiểm tra hàng đợi' để bắt đầu.")
+                    self.lbl_stats.setText("Chế độ 2 (Nhập liệu): Bấm '① Kiểm tra hàng đợi' để bắt đầu.")
                 else:
-                    self.lbl_stats.setText("Chế độ 3 (Toàn trình): Chọn File Excel tài khoản + Thư mục Excel kê khai rồi bấm '2. Chạy Toàn trình'.")
+                    self.lbl_stats.setText("Chế độ 3 (Toàn trình): Chọn File Excel tài khoản + Thư mục Excel kê khai rồi bấm '② Chạy Toàn trình'.")
 
         self._collect_config()
 
@@ -673,6 +1202,7 @@ class MainWindow(QMainWindow):
         show_upper_input = (levels == 3) and self._current_mode in (AppMode.ACCOUNT_SETUP, AppMode.FULL_PIPELINE)
         self.lbl_upper_sec.setVisible(show_upper_input)
         self.ed_upper_secretary.setVisible(show_upper_input)
+        self._update_guide_banner()
 
         self._collect_config()
         mode_txt = (
@@ -917,6 +1447,7 @@ class MainWindow(QMainWindow):
             f"Sheet '{sheet_name}' | Tổng dòng: {total} | Đổi MK ĐV xong: {kk_done}/{total} | "
             f"Đổi MK BT xong: {bt_done}/{total} | Lỗi/Cảnh báo: {err_cnt}"
         )
+        self._apply_table_filter()
 
     def _on_run_mode1_account_setup(self) -> None:
         if self._is_busy:
@@ -1459,6 +1990,7 @@ class MainWindow(QMainWindow):
             f"Tổng hợp lệ: {len(valid_units)} | Hoàn thành: {completed_cnt} | "
             f"Còn lại: {len(valid_units) - completed_cnt} | Lỗi: {failed_cnt}"
         )
+        self._apply_table_filter()
 
     def _fill_row(self, row_idx: int, values: List[str], bg: Optional[QColor] = None) -> None:
         for col, text in enumerate(values):
@@ -1514,6 +2046,7 @@ class MainWindow(QMainWindow):
             f"Tổng: {total} | Hoàn thành: {completed_cnt} | Đang chạy: {in_prog_cnt} | "
             f"Chờ: {max(0, total - completed_cnt - failed_cnt - in_prog_cnt)} | Lỗi: {failed_cnt}"
         )
+        self._apply_table_filter()
 
     def _on_unit_state_updated(self, _st: UnitState) -> None:
         self._refresh_table_from_state()
@@ -1893,12 +2426,20 @@ class MainWindow(QMainWindow):
         os.startfile(str(path))
 
     # ------------------------------------------------------------------
-    # GitHub Releases Auto-Updater
+    # GitHub Releases Auto-Updater (NEVER updates while running; auto-closes & relaunches)
     # ------------------------------------------------------------------
     def _on_check_update(self) -> None:
-        if self._is_busy:
+        if self._is_work_active():
+            QMessageBox.warning(
+                self,
+                "Không thể cập nhật khi đang chạy",
+                "Đang có tiến trình chạy trong tool. Vui lòng chờ chạy xong hoặc bấm DỪNG KHẨN CẤP "
+                "trước khi cập nhật phần mềm.",
+            )
             return
-        self.btn_update.setEnabled(False)
+        self._updating_now = True
+        self._set_controls_running(True)
+        self.btn_stop.setEnabled(False)
         self.lbl_stats.setText(f"Đang kiểm tra bản cập nhật mới từ GitHub (hiện tại: v{APP_VERSION})...")
 
         def _worker():
@@ -1911,13 +2452,16 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_update_check_done(self, release: Optional[ReleaseInfo], err: str) -> None:
-        self.btn_update.setEnabled(True)
         if err or release is None:
+            self._updating_now = False
+            self._set_controls_running(False)
             self.lbl_stats.setText("Kiểm tra cập nhật không thành công.")
             QMessageBox.warning(self, "Kiểm tra cập nhật", err or "Không đọc được thông tin bản phát hành.")
             return
 
         if not is_newer_version(release.version, APP_VERSION):
+            self._updating_now = False
+            self._set_controls_running(False)
             self.lbl_stats.setText(f"Đang dùng phiên bản mới nhất (v{APP_VERSION}).")
             QMessageBox.information(
                 self,
@@ -1939,17 +2483,33 @@ class MainWindow(QMainWindow):
             f"Phiên bản mới nhất: {release.tag_name}{size_txt}\n\n"
             f"Nội dung cập nhật:\n{notes_preview}\n\n"
             f"Bạn có muốn tải và tự động cập nhật ngay không?\n"
-            f"(Thư mục DU_LIEU, BAO_CAO và cấu hình config.json của bạn sẽ được giữ nguyên 100%.)",
+            f"• Sau khi tải xong, phần mềm sẽ TỰ ĐỘNG TẮT hoàn toàn, cài bản mới rồi TỰ MỞ LẠI.\n"
+            f"• Thư mục DU_LIEU, BAO_CAO và cấu hình config.json được giữ nguyên 100%.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
+            self._updating_now = False
+            self._set_controls_running(False)
             self.lbl_stats.setText(f"Có bản cập nhật mới {release.tag_name} (chưa cài đặt).")
             return
 
-        self._set_controls_running(True)
-        self.btn_stop.setEnabled(False)
+        # Re-verify no workflow started before downloading
+        if (
+            (self._engine is not None and self._engine.is_running)
+            or (self._account_engine is not None and self._account_engine.is_running)
+            or (self._worker_thread is not None and self._worker_thread.is_alive())
+        ):
+            self._updating_now = False
+            self._set_controls_running(False)
+            QMessageBox.warning(
+                self,
+                "Không thể cập nhật khi đang chạy",
+                "Phát hiện có tác vụ đang chạy. Vui lòng chờ chạy xong trước khi cập nhật.",
+            )
+            return
+
         self.progress.setValue(0)
-        self.lbl_stats.setText(f"Đang tải bản cập nhật {release.tag_name} từ GitHub...")
+        self.lbl_stats.setText(f"Đang tải bản cập nhật {release.tag_name} từ GitHub (vui lòng không tắt máy)...")
 
         def _dl_worker():
             try:
@@ -1975,34 +2535,58 @@ class MainWindow(QMainWindow):
 
     def _on_update_download_done(self, payload_root: Optional[Path], is_frozen: bool, err: str) -> None:
         if err or payload_root is None:
+            self._updating_now = False
             self._set_controls_running(False)
             self.lbl_stats.setText("Tải bản cập nhật thất bại.")
             QMessageBox.critical(self, "Lỗi cập nhật phần mềm", err or "Không thể tải gói cập nhật.")
             return
 
+        # Double-check NO active job before triggering shutdown + external updater
+        if (
+            (self._engine is not None and self._engine.is_running)
+            or (self._account_engine is not None and self._account_engine.is_running)
+            or (self._worker_thread is not None and self._worker_thread.is_alive())
+        ):
+            self._updating_now = False
+            self._set_controls_running(False)
+            QMessageBox.warning(
+                self,
+                "Đã hủy cài đặt cập nhật",
+                "Không thể cập nhật khi có tác vụ đang chạy. Hãy chờ chạy xong rồi bấm Cập nhật lại.",
+            )
+            return
+
         try:
-            self.lbl_stats.setText("Đang cài đặt bản cập nhật (giữ nguyên DU_LIEU, BAO_CAO, config.json)...")
-            launch_self_update_and_exit_script(payload_root, is_frozen=is_frozen)
+            # Persist current UI settings & close any idle browser handles cleanly before exit
+            try:
+                self._collect_config()
+            except Exception:
+                pass
+            if self._engine is not None:
+                try:
+                    self._engine.web_driver.close()
+                except Exception:
+                    pass
+
+            self.progress.setValue(100)
+            self.lbl_stats.setText("Đã tải xong! Đang tự động đóng phần mềm để cài bản mới và mở lại...")
+            QApplication.processEvents()
+
+            launch_self_update_and_exit_script(payload_root, is_frozen=is_frozen, spawn_updater=True)
         except Exception as exc:
+            self._updating_now = False
             self._set_controls_running(False)
             QMessageBox.critical(self, "Lỗi cài đặt cập nhật", str(exc))
             return
 
-        if is_frozen:
-            QMessageBox.information(
-                self,
-                "Đang hoàn tất cập nhật",
-                "Đã tải xong bản cập nhật mới! Tool sẽ tự đóng trong giây lát để cập nhật và tự mở lại phiên bản mới.",
-            )
-            QApplication.instance().quit()
-        else:
-            self._set_controls_running(False)
-            QMessageBox.information(
-                self,
-                "Cập nhật mã nguồn thành công",
-                "Đã cập nhật xong mã nguồn mới nhất (giữ nguyên DU_LIEU, BAO_CAO và config.json).\n"
-                "Vui lòng tắt và mở lại tool để áp dụng phiên bản mới!",
-            )
+        # IMPORTANT: Do NOT open any blocking QMessageBox here!
+        # Shut down immediately so the external updater script sees our PID exit cleanly,
+        # installs the update without file-lock errors, and automatically launches the new version.
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+        QTimer.singleShot(350, lambda: os._exit(0))
 
     def closeEvent(self, event) -> None:
         if self._account_engine is not None:
@@ -2023,8 +2607,21 @@ class MainWindow(QMainWindow):
 
 
 def run_gui() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VTVL.AutoTool.Desktop.v2")
+        except Exception:
+            pass
     app = QApplication([])
     app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI", 9))
+    for fname in ("vtvl_logo.png", "vtvl_logo.ico"):
+        p = get_asset_path(fname)
+        if p.exists():
+            icon = QIcon(str(p))
+            if not icon.isNull():
+                app.setWindowIcon(icon)
+                break
     win = MainWindow()
     win.show()
     app.exec()

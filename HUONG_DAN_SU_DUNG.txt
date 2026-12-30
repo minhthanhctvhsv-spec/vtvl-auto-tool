@@ -1,5 +1,5 @@
 =======================================================================
-  VTVL AUTO TOOL v2.1.0 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
+  VTVL AUTO TOOL v2.2.0 — HƯỚNG DẪN SỬ DỤNG NHANH (BẢN PORTABLE)
 =======================================================================
 
 1. YÊU CẦU TRÊN MÁY TÍNH (KHÔNG CẦN CÀI PYTHON, KHÔNG CẦN GOOGLE SHEETS)
@@ -58,6 +58,7 @@
 3. AN TOÀN & CẬP NHẬT PHẦN MỀM
    - Phím dừng khẩn cấp mọi lúc: Ctrl+Shift+Q (hoặc nút đỏ DỪNG KHẨN CẤP).
    - Mọi mật khẩu đều bị che trong nhật ký chạy (BAO_CAO\nhat_ky_chay.log).
-   - Khi có bản cập nhật mới, bấm nút "Cập nhật phần mềm" ở góc trên bên phải: tool tự tải và
-     nâng cấp, giữ nguyên 100% DU_LIEU\, BAO_CAO\, config.json và .chrome-debug-profile\.
+   - Khi có bản cập nhật mới, bấm nút "Cập nhật" ở góc trên bên phải (chỉ bấm khi không có tác vụ
+     đang chạy): sau khi tải xong, phần mềm sẽ TỰ ĐỘNG TẮT hoàn toàn, cài bản mới rồi TỰ MỞ LẠI
+     phiên bản mới (giữ nguyên 100% DU_LIEU\, BAO_CAO\, config.json và .chrome-debug-profile\).
 =======================================================================

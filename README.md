@@ -1,4 +1,4 @@
-# VTVL Auto Tool v2.1.0 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
+# VTVL Auto Tool v2.2.0 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
 
 Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sheets**) tích hợp **3 chế độ hoạt động** trên cùng một giao diện:
 
@@ -20,7 +20,7 @@ Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sh
 
 - Toàn bộ mật khẩu được che (`***REDACTED***` / `<SET len=N>`) trong log và xóa sạch clipboard ngay sau khi dùng.
 - Tự tạo bản sao lưu `*_backup_*.xlsx` trước khi ghi và ép định dạng text `@` (`data_type='s'`) để mật khẩu bắt đầu bằng `=`, `+`, `-` không biến thành công thức Excel.
-- Có nút **Cập nhật phần mềm** tự tải bản vá mới từ GitHub Releases, giữ nguyên 100% `DU_LIEU/`, `BAO_CAO/`, `config.json` và `.chrome-debug-profile/`.
+- Có nút **Cập nhật** tự kiểm tra & tải bản mới từ GitHub Releases: **chặn cập nhật khi đang có tiến trình chạy**, sau khi tải xong sẽ **tự động đóng phần mềm**, chờ tiến trình cũ tắt hoàn toàn mới cài bản mới rồi **tự khởi động mở lại phiên bản mới** (giữ nguyên 100% `DU_LIEU/`, `BAO_CAO/`, `config.json` và `.chrome-debug-profile/`).
 
 ## Chạy từ mã nguồn
 
