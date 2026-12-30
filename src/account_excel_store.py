@@ -262,11 +262,36 @@ def _set_cell_safe(ws: Any, row: int, col: int, value: str, force_text: bool = F
         cell.data_type = "s"
 
 
-def create_account_template_xlsx(dest_path: str | Path, format_rows: int = 500) -> Path:
-    """Create a clean, compact local Excel template (Mau_Chuan A:U + Huong_Dan).
+# Column keys that users directly fill in when preparing templates
+USER_INFO_INPUT_KEYS = frozenset({"ward", "unit_name", "doc_code"})
+USER_CRED_INPUT_KEYS_ACCOUNT_SETUP = frozenset({"kekhai_username", "pheduyet_username", "target_new_password"})
+USER_CRED_INPUT_KEYS_DATA_ENTRY = frozenset(
+    {"kekhai_username", "kekhai_password", "pheduyet_username", "pheduyet_password"}
+)
+USER_OPTIONAL_INPUT_KEYS = frozenset({"stt", "file_name"})
 
-    Zero empty filler columns, pre-formatted as text '@' on all code/username/password columns.
+
+def create_account_template_xlsx(
+    dest_path: str | Path,
+    format_rows: int = 500,
+    template_mode: str = "ACCOUNT_SETUP",
+) -> Path:
+    """Create a clean, pastel-styled local Excel template (Mau_Chuan A:U + Huong_Dan) tailored per mode.
+
+    `template_mode`:
+      - "ACCOUNT_SETUP" (Chế độ 1 Lấy/Đổi MK & Chế độ 3 Toàn trình):
+          * Cols B–D (Xã/phường, Đơn vị, Mã hồ sơ): soft pastel sky (#EEF6FF)
+          * Cols F, H, J (TK đơn vị, TK bí thư, Mật khẩu mới): soft pastel butter-cream (#FFF8DC)
+          * Cols G, I (MK đơn vị, MK bí thư): clean white (tool auto-fetches temp pwd & writes live pwd)
+          * Cols K–U: clean white (auto-filled by tool)
+      - "DATA_ENTRY" (Chế độ 2 Nhập liệu trực tiếp — không đổi MK):
+          * Cols B–D (Xã/phường, Đơn vị, Mã hồ sơ): soft pastel sky (#EEF6FF)
+          * Cols F, G, H, I (TK & MK đơn vị, TK & MK bí thư đang dùng): soft pastel mint (#ECFDF5)
+          * Col J (Mật khẩu mới) & Cols K–U: clean white (không cần điền ở Chế độ 2)
     """
+    mode_norm = "DATA_ENTRY" if str(template_mode or "").strip().upper() == "DATA_ENTRY" else "ACCOUNT_SETUP"
+    is_data_entry = mode_norm == "DATA_ENTRY"
+
     dest = Path(dest_path).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -274,78 +299,190 @@ def create_account_template_xlsx(dest_path: str | Path, format_rows: int = 500) 
     ws = wb.active
     ws.title = "Mau_Chuan"
 
-    # Row 1: Title banner
+    # Row 1: Mode-specific pastel title banner with exact color legend
     last_col_letter = get_column_letter(len(COMPACT_TEMPLATE_COLUMNS))
     ws.merge_cells(f"A1:{last_col_letter}1")
     banner = ws["A1"]
-    banner.value = (
-        "VTVL AUTO TOOL v2.0 — DANH SÁCH TÀI KHOẢN & ĐỔI MẬT KHẨU "
-        "(Nhập dữ liệu từ hàng 3 | Hỗ trợ cả file mẫu A:AA cũ)"
-    )
-    banner.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
-    banner.fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    if is_data_entry:
+        banner.value = (
+            "MẪU CHẾ ĐỘ 2 — NHẬP LIỆU TRỰC TIẾP (KHÔNG ĐỔI MK)  |  "
+            "Điền từ hàng 3 vào các ô TÔ MÀU (Xanh dương B–D: ĐV & Mã HS • Xanh bạc hà F–I: TK & MK đang dùng)  |  "
+            "Cột trắng J, K–U: Không cần điền"
+        )
+        banner.font = Font(name="Calibri", size=11, bold=True, color="065F46")
+        banner.fill = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
+    else:
+        banner.value = (
+            "MẪU CHẾ ĐỘ 1 & 3 — LẤY/ĐỔI MK & TOÀN TRÌNH  |  "
+            "Điền từ hàng 3 vào các ô TÔ MÀU (Xanh dương B–D: ĐV & Mã HS • Vàng kem F, H, J: TK ĐV, TK Bí thư, MK mới)  |  "
+            "Cột trắng G, I, K–U: Tool tự lấy & tự ghi"
+        )
+        banner.font = Font(name="Calibri", size=11, bold=True, color="1E3A5F")
+        banner.fill = PatternFill(start_color="DCE7FA", end_color="DCE7FA", fill_type="solid")
     banner.alignment = Alignment(horizontal="left", vertical="center", indent=1)
     ws.row_dimensions[1].height = 28
 
-    # Row 2: Styled headers
-    thin_side = Side(style="thin", color="CBD5E1")
-    border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-    fills = {
-        "input": PatternFill(start_color="DBEAFE", end_color="DBEAFE", fill_type="solid"),
-        "text": PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid"),
-        "bot_dv": PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid"),
-        "bot_dv_text": PatternFill(start_color="A7F3D0", end_color="A7F3D0", fill_type="solid"),
+    # Row 2: Harmonized pastel headers
+    hdr_side = Side(style="thin", color="C5D5F0")
+    hdr_border = Border(left=hdr_side, right=hdr_side, top=hdr_side, bottom=hdr_side)
+    header_fills = {
+        "user_opt": PatternFill(start_color="E8EFFA", end_color="E8EFFA", fill_type="solid"),
+        "user_info": PatternFill(start_color="CFE4FF", end_color="CFE4FF", fill_type="solid"),
+        "user_cred_setup": PatternFill(start_color="FDE68A", end_color="FDE68A", fill_type="solid"),
+        "user_cred_entry": PatternFill(start_color="A7F3D0", end_color="A7F3D0", fill_type="solid"),
+        "auto_muted": PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid"),
+        "bot_dv": PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid"),
+        "bot_dv_text": PatternFill(start_color="BBF7D0", end_color="BBF7D0", fill_type="solid"),
         "bot_bt": PatternFill(start_color="EDE9FE", end_color="EDE9FE", fill_type="solid"),
         "bot_bt_text": PatternFill(start_color="DDD6FE", end_color="DDD6FE", fill_type="solid"),
         "web": PatternFill(start_color="E0F2FE", end_color="E0F2FE", fill_type="solid"),
     }
-    header_font = Font(name="Calibri", size=11, bold=True, color="0F172A")
-    ws.row_dimensions[2].height = 24
+    header_font_default = Font(name="Calibri", size=11, bold=True, color="1E3A5F")
+    header_font_setup_cred = Font(name="Calibri", size=11, bold=True, color="78350F")
+    header_font_entry_cred = Font(name="Calibri", size=11, bold=True, color="065F46")
+    header_font_muted = Font(name="Calibri", size=10, bold=True, italic=True, color="64748B")
+    ws.row_dimensions[2].height = 26
+
+    active_cred_keys = USER_CRED_INPUT_KEYS_DATA_ENTRY if is_data_entry else USER_CRED_INPUT_KEYS_ACCOUNT_SETUP
 
     text_col_indices: List[int] = []
+    info_col_indices: List[int] = []
+    cred_col_indices: List[int] = []
+    opt_col_indices: List[int] = []
+    out_col_indices: List[int] = []
+
     for col_idx, (key, title, width, style_key) in enumerate(COMPACT_TEMPLATE_COLUMNS, start=1):
         cell = ws.cell(row=2, column=col_idx, value=title)
-        cell.font = header_font
-        cell.fill = fills[style_key]
+        if key in USER_INFO_INPUT_KEYS:
+            cell.fill = header_fills["user_info"]
+            cell.font = header_font_default
+            info_col_indices.append(col_idx)
+        elif key in active_cred_keys:
+            cell.fill = header_fills["user_cred_entry"] if is_data_entry else header_fills["user_cred_setup"]
+            cell.font = header_font_entry_cred if is_data_entry else header_font_setup_cred
+            cred_col_indices.append(col_idx)
+        elif key in USER_OPTIONAL_INPUT_KEYS:
+            cell.fill = header_fills["user_opt"]
+            cell.font = header_font_default
+            opt_col_indices.append(col_idx)
+        elif key in ("kekhai_password", "pheduyet_password", "target_new_password"):
+            # Unused / auto-populated credential column in this template mode
+            cell.fill = header_fills["auto_muted"]
+            cell.font = header_font_muted
+            out_col_indices.append(col_idx)
+        else:
+            cell.fill = header_fills[style_key]
+            cell.font = header_font_default
+            out_col_indices.append(col_idx)
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = border
+        cell.border = hdr_border
         ws.column_dimensions[get_column_letter(col_idx)].width = width
         if key in TEXT_FIELD_KEYS:
             text_col_indices.append(col_idx)
 
-    # Pre-format rows 3..format_rows+2 as explicit text '@' on code/username/password columns
+    # Data rows 3..format_rows+2: color-fill ONLY the exact cells the user needs to enter in this mode!
+    fill_info_cell = PatternFill(start_color="EEF6FF", end_color="EEF6FF", fill_type="solid")
+    fill_cred_cell = (
+        PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
+        if is_data_entry
+        else PatternFill(start_color="FFF8DC", end_color="FFF8DC", fill_type="solid")
+    )
+    fill_opt_cell = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    border_info = Border(
+        left=Side(style="thin", color="D5E2F2"),
+        right=Side(style="thin", color="D5E2F2"),
+        top=Side(style="thin", color="D5E2F2"),
+        bottom=Side(style="thin", color="D5E2F2"),
+    )
+    cred_border_hex = "BDE8D5" if is_data_entry else "E8DCAC"
+    border_cred = Border(
+        left=Side(style="thin", color=cred_border_hex),
+        right=Side(style="thin", color=cred_border_hex),
+        top=Side(style="thin", color=cred_border_hex),
+        bottom=Side(style="thin", color=cred_border_hex),
+    )
+    border_light = Border(
+        left=Side(style="thin", color="E5EAF2"),
+        right=Side(style="thin", color="E5EAF2"),
+        top=Side(style="thin", color="E5EAF2"),
+        bottom=Side(style="thin", color="E5EAF2"),
+    )
+    text_col_set = set(text_col_indices)
+
     for r in range(3, 3 + max(10, format_rows)):
-        for c in text_col_indices:
-            ws.cell(row=r, column=c).number_format = "@"
+        for c in info_col_indices:
+            cell = ws.cell(row=r, column=c)
+            cell.fill = fill_info_cell
+            cell.border = border_info
+            if c in text_col_set:
+                cell.number_format = "@"
+        for c in cred_col_indices:
+            cell = ws.cell(row=r, column=c)
+            cell.fill = fill_cred_cell
+            cell.border = border_cred
+            if c in text_col_set:
+                cell.number_format = "@"
+        for c in opt_col_indices:
+            cell = ws.cell(row=r, column=c)
+            cell.fill = fill_opt_cell
+            cell.border = border_light
+        for c in out_col_indices:
+            cell = ws.cell(row=r, column=c)
+            cell.border = border_light
+            if c in text_col_set:
+                cell.number_format = "@"
 
     ws.freeze_panes = "A3"
     ws.auto_filter.ref = f"A2:{last_col_letter}2"
 
-    # Sheet 2: Vietnamese usage instructions
+    # Sheet 2: Mode-specific Vietnamese usage instructions (pastel styling)
     ws_guide = wb.create_sheet(title="Huong_Dan")
-    ws_guide.column_dimensions["A"].width = 24
-    ws_guide.column_dimensions["B"].width = 86
-    guide_rows = [
-        ("HẠNG MỤC", "HƯỚNG DẪN SỬ DỤNG FILE EXCEL MẪU (VTVL AUTO TOOL v2.0)"),
-        ("1. Nhập dữ liệu", "Nhập danh sách đơn vị từ HÀNG 3 trở xuống trên sheet 'Mau_Chuan'. KHÔNG sửa tiêu đề ở hàng 2."),
-        ("2. Cột bắt buộc (đổi MK)", "Điền tối thiểu: B (Xã, phường), C (Đơn vị), D (Mã hồ sơ), F (Tên tk đơn vị), H (TK bí thư nếu dùng Web), J (Mật khẩu mới)."),
-        ("3. Thiếu cột D / F / H?", "Chỉ cần điền B (Xã, phường) và C (Đơn vị), rồi bấm 'Tự dò TK (F/K)' hoặc 'Lấy Mã cơ quan (/to-chuc)' trên tool!"),
-        ("4. Tự cập nhật MK thực tế", "Khi đổi MK xong (kể cả nhảy hậu tố !, &, $, # do trùng 5 MK gần nhất), tool TỰ CẬP NHẬT MK thực tế vào cả cột G (MK đơn vị) / I (MK bí thư) lẫn cột Bot_Applied_Password / BT_Bot_Applied_Password."),
-        ("5. Nhiều đơn vị cùng xã", "Các đơn vị cùng 1 TK bí thư chỉ bị reset & đổi MK bí thư ĐÚNG 1 LẦN; MK bí thư mới tự lan truyền xuống tất cả các dòng cùng xã."),
-        ("6. Tương thích file cũ", "Tool đọc theo TÊN CỘT nên vẫn mở và chạy bình thường với file VTVL_Sheet_Mau.xlsx (layout A:AA cũ)."),
-        ("7. Lưu ý quan trọng", "ĐÓNG file Excel này trong Microsoft Excel trước khi bấm Chạy để tool ghi kết quả an toàn (tool luôn tự sao lưu 1 bản _backup trước khi sửa)."),
-    ]
+    ws_guide.column_dimensions["A"].width = 26
+    ws_guide.column_dimensions["B"].width = 90
+    if is_data_entry:
+        guide_rows = [
+            ("HẠNG MỤC", "HƯỚNG DẪN MẪU CHẾ ĐỘ 2 — NHẬP LIỆU TRỰC TIẾP (VTVL AUTO TOOL)"),
+            ("1. Ô cần nhập (TÔ MÀU)", "• Cột B–D (nền XANH DƯƠNG NHẠT): Xã/phường (lọc nhanh), Đơn vị, Mã hồ sơ (BẮT BUỘC để ghép file kê khai).\n• Cột F–I (nền XANH BẠC HÀ): Tên tk đơn vị, MK đơn vị đang dùng, TK bí thư, MK bí thư đang dùng."),
+            ("2. Ô không cần nhập (TRẮNG)", "• Cột J (Mật khẩu mới) và các cột K–U (Bot_*, Web_*): để TRỐNG — Chế độ 2 không đổi mật khẩu."),
+            ("3. Cách chạy", "Vào Chế độ 2 (Nhập liệu) → chọn nguồn 'Excel TK/MK + Thư mục file kê khai' → chọn file này và thư mục chứa các file .xlsx kê khai → bấm '① Ghép & Kiểm tra' → '② Bắt đầu / Tiếp tục'."),
+            ("4. Chế độ 3 cấp (2 Bí thư)", "Không cần sửa file Excel này! Chỉ cần bật '3 cấp (2 Bí thư)' trên tool và điền thêm 1 dòng TK Bí thư Cấp trên (Tỉnh) ngay trên giao diện."),
+            ("5. Lưu ý quan trọng", "Nhập dữ liệu từ HÀNG 3 trở xuống, KHÔNG sửa hàng tiêu đề (hàng 2), và ĐÓNG file trong Microsoft Excel trước khi bấm chạy."),
+        ]
+        guide_hdr_fill = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
+        guide_hdr_color = "065F46"
+    else:
+        guide_rows = [
+            ("HẠNG MỤC", "HƯỚNG DẪN MẪU CHẾ ĐỘ 1 & 3 — LẤY/ĐỔI MK & TOÀN TRÌNH (VTVL AUTO TOOL)"),
+            ("1. Ô cần nhập (TÔ MÀU)", "• Cột B–D (nền XANH DƯƠNG NHẠT): Xã/phường, Đơn vị, Mã hồ sơ.\n• Cột F, H, J (nền VÀNG KEM): Tên tk đơn vị, TK bí thư, Mật khẩu mới muốn đổi sang."),
+            ("2. Ô tool tự ghi (TRẮNG)", "• Cột G (MK đơn vị) & I (MK bí thư): để TRỐNG để tool tự lấy MK tạm và tự cập nhật lại mật khẩu thực tế sau khi đổi xong.\n• Cột K–U (Bot_*, BT_Bot_*, Web_*): tool tự ghi trạng thái & thời gian."),
+            ("3. Thiếu cột D / F / H?", "Chỉ cần điền B (Xã, phường) và C (Đơn vị), rồi bấm 'Tự dò TK (F/K)' hoặc 'Lấy Mã cơ quan (/to-chuc)' ngay trong Chế độ 1."),
+            ("4. Tự cập nhật & lan truyền MK", "Nếu trùng 5 mật khẩu gần nhất, tool tự xoay hậu tố (!, &, $, #) và cập nhật MK thực tế vào cả cột G/I lẫn Bot_Applied_Password, đồng thời tự lan truyền MK bí thư cho tất cả đơn vị cùng xã."),
+            ("5. Tương thích file cũ", "Tool đọc theo TÊN CỘT nên vẫn chạy bình thường với file VTVL_Sheet_Mau.xlsx (A:AA cũ). Nhớ ĐÓNG file trong Excel trước khi bấm chạy."),
+        ]
+        guide_hdr_fill = PatternFill(start_color="DCE7FA", end_color="DCE7FA", fill_type="solid")
+        guide_hdr_color = "1E3A5F"
+
+    guide_row_fill = PatternFill(start_color="F8FAFD", end_color="F8FAFD", fill_type="solid")
     for r_idx, (col_a, col_b) in enumerate(guide_rows, start=1):
         ca = ws_guide.cell(row=r_idx, column=1, value=col_a)
         cb = ws_guide.cell(row=r_idx, column=2, value=col_b)
+        ca.border = border_light
+        cb.border = border_light
         if r_idx == 1:
-            ca.font = Font(bold=True, color="FFFFFF")
-            cb.font = Font(bold=True, color="FFFFFF")
-            ca.fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
-            cb.fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+            ca.font = Font(name="Calibri", size=11, bold=True, color=guide_hdr_color)
+            cb.font = Font(name="Calibri", size=11, bold=True, color=guide_hdr_color)
+            ca.fill = guide_hdr_fill
+            cb.fill = guide_hdr_fill
+            ws_guide.row_dimensions[1].height = 26
         else:
-            ca.font = Font(bold=True)
-            cb.alignment = Alignment(wrap_text=True)
+            ca.font = Font(name="Calibri", size=10, bold=True, color="2B3E63")
+            cb.font = Font(name="Calibri", size=10, color="1E293B")
+            cb.alignment = Alignment(wrap_text=True, vertical="center")
+            ca.alignment = Alignment(vertical="center")
+            if r_idx % 2 == 0:
+                ca.fill = guide_row_fill
+                cb.fill = guide_row_fill
+            ws_guide.row_dimensions[r_idx].height = 38
 
     tmp_dest = dest.with_name(f".{dest.stem}.tmp.{os.getpid()}.xlsx")
     try:

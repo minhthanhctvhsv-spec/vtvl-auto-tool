@@ -215,3 +215,38 @@ def test_row1_header_propagation_and_new_sibling_commune_backfill(tmp_path: Path
     assert rows_after[2].pheduyet_password == "MatKhauMau@2026#!"
     assert rows_after[2].bt_bot_status == "SUCCESS"
 
+
+def test_template_xlsx_color_fills_distinct_per_mode(tmp_path: Path):
+    # 1. Mode 1 & 3 (ACCOUNT_SETUP): B-D sky (#EEF6FF), F/H/J butter-yellow (#FFF8DC), G/I & K-U unfilled white!
+    xlsx_m1 = create_account_template_xlsx(
+        tmp_path / "VTVL_Mau_DoiMK_ToanTrinh_CD1_3.xlsx", format_rows=20, template_mode="ACCOUNT_SETUP"
+    )
+    wb1 = load_workbook(xlsx_m1)
+    ws1 = wb1["Mau_Chuan"]
+    for r in (3, 10, 22):
+        for c in (2, 3, 4):
+            assert ws1.cell(row=r, column=c).fill.start_color.rgb.endswith("EEF6FF")
+        for c in (6, 8, 10):  # F, H, J
+            assert ws1.cell(row=r, column=c).fill.start_color.rgb.endswith("FFF8DC")
+            assert ws1.cell(row=r, column=c).number_format == "@"
+        for c in (7, 9, 11, 15, 19):  # G, I (auto-fetched) & K..U stay unfilled white
+            assert ws1.cell(row=r, column=c).fill.fill_type in (None, "none")
+    wb1.close()
+
+    # 2. Mode 2 (DATA_ENTRY): B-D sky (#EEF6FF), F/G/H/I mint (#ECFDF5), J & K-U unfilled white!
+    xlsx_m2 = create_account_template_xlsx(
+        tmp_path / "VTVL_Mau_NhapLieu_CD2.xlsx", format_rows=20, template_mode="DATA_ENTRY"
+    )
+    wb2 = load_workbook(xlsx_m2)
+    ws2 = wb2["Mau_Chuan"]
+    for r in (3, 10, 22):
+        for c in (2, 3, 4):
+            assert ws2.cell(row=r, column=c).fill.start_color.rgb.endswith("EEF6FF")
+        for c in (6, 7, 8, 9):  # F, G, H, I
+            assert ws2.cell(row=r, column=c).fill.start_color.rgb.endswith("ECFDF5")
+            assert ws2.cell(row=r, column=c).number_format == "@"
+        for c in (10, 11, 15, 19):  # J (not used in Mode 2) & K..U stay unfilled white
+            assert ws2.cell(row=r, column=c).fill.fill_type in (None, "none")
+    wb2.close()
+
+
