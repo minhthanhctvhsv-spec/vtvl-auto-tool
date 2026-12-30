@@ -17,5 +17,14 @@
   "headless_web": false,
   "use_installed_chrome": true,
   "continue_on_unit_error": true,
-  "use_secretary_account": true
+  "use_secretary_account": true,
+  "app_mode": "FULL_PIPELINE",
+  "account_excel_path": "",
+  "account_sheet_name": "",
+  "excel_source_dir": "",
+  "filter_ward": "",
+  "retry_failed_accounts": false,
+  "dry_run_accounts": false,
+  "must_change_reset": false,
+  "admin_cdp_url": "http://127.0.0.1:9222"
 }

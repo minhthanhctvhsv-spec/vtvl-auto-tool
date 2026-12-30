@@ -1,17 +1,21 @@
-"""PySide6 Windows GUI for VTVL Automation Tool."""
+"""PySide6 Windows GUI for VTVL Auto Tool v2.0.0 (3 unified modes + 100% local Excel)."""
+from __future__ import annotations
+
 import os
 import threading
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -31,11 +35,30 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .account_excel_store import AccountExcelStore, create_account_template_xlsx
+from .account_models import AccountProcessStatus, AccountRow, MatchReport
+from .account_workflow import AccountSetupSummary, AccountWorkflowEngine
+from .admin_web_driver import check_cdp_status, launch_chrome_debug
 from .config_manager import load_config, save_config
-from .constants import APP_TITLE, APP_VERSION, STEP_DISPLAY_NAMES, UnitStatus, WorkflowStep, get_app_base_dir
+from .constants import (
+    APP_MODE_LABELS,
+    APP_TITLE,
+    APP_VERSION,
+    DEFAULT_ADMIN_CDP_URL,
+    STEP_DISPLAY_NAMES,
+    AppMode,
+    UnitStatus,
+    WorkflowStep,
+    get_app_base_dir,
+)
 from .desktop_driver import VTVLDesktopDriver
-from .logger_setup import setup_logger
-from .models import RunConfig, UnitInput, UnitState
+from .excel_matcher import (
+    export_match_report_xlsx,
+    materialize_du_lieu,
+    reconcile_accounts_with_excels,
+)
+from .logger_setup import get_secret_masker, setup_logger
+from .models import EmergencyStopError, RunConfig, UnitInput, UnitState
 from .queue_manager import QueueManager
 from .report_exporter import STATUS_VN, ReportManager
 from .state_manager import StateManager
@@ -51,6 +74,12 @@ from .web_driver import VTVLWebDriver
 from .workflow_engine import WorkflowEngine
 
 
+def _mask_pwd_cell(pwd: str) -> str:
+    if not pwd:
+        return ""
+    return f"•••••• ({len(pwd)})"
+
+
 class WorkerBridge(QObject):
     log_signal = Signal(str, str)
     state_signal = Signal(object)
@@ -62,13 +91,19 @@ class WorkerBridge(QObject):
     update_check_done_signal = Signal(object, str)
     update_progress_signal = Signal(int, int)
     update_download_done_signal = Signal(object, bool, str)
+    # v2.0.0 Mode 1 / Mode 3 signals
+    cdp_status_signal = Signal(bool, str)
+    account_table_refresh_signal = Signal()
+    account_op_done_signal = Signal(bool, str)
+    match_done_signal = Signal(object, str)
+    status_label_signal = Signal(str)
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"{APP_TITLE} (v{APP_VERSION})")
-        self.resize(1380, 860)
+        self.resize(1420, 900)
 
         self.config: RunConfig = load_config()
         self.bridge = WorkerBridge()
@@ -82,6 +117,11 @@ class MainWindow(QMainWindow):
         self.bridge.update_check_done_signal.connect(self._on_update_check_done)
         self.bridge.update_progress_signal.connect(self._on_update_progress)
         self.bridge.update_download_done_signal.connect(self._on_update_download_done)
+        self.bridge.cdp_status_signal.connect(self._on_cdp_status_updated)
+        self.bridge.account_table_refresh_signal.connect(self._reload_account_excel_table)
+        self.bridge.account_op_done_signal.connect(self._on_account_op_done)
+        self.bridge.match_done_signal.connect(self._on_match_done)
+        self.bridge.status_label_signal.connect(self.lbl_stats_set_safe)
 
         self._validated_units: List[UnitInput] = []
         self._preview_issues: list = []
@@ -90,7 +130,12 @@ class MainWindow(QMainWindow):
         self._report_manager: Optional[ReportManager] = None
         self._queue_manager: Optional[QueueManager] = None
         self._engine: Optional[WorkflowEngine] = None
+        self._account_engine: Optional[AccountWorkflowEngine] = None
         self._worker_thread: Optional[threading.Thread] = None
+        self._is_busy = False
+        self._current_mode: AppMode = AppMode.DATA_ENTRY
+        self._last_match_report: Optional[MatchReport] = None
+        self._cdp_probing = False
 
         self._build_ui()
         self._load_config_into_ui()
@@ -99,16 +144,149 @@ class MainWindow(QMainWindow):
         shortcut = QShortcut(QKeySequence("Ctrl+Shift+Q"), self)
         shortcut.activated.connect(self._on_emergency_stop)
 
+        # Lightweight non-blocking Chrome Debug CDP status poller (every 4s when in Mode 1 or 3)
+        self._cdp_timer = QTimer(self)
+        self._cdp_timer.setInterval(4000)
+        self._cdp_timer.timeout.connect(self._poll_cdp_async)
+        self._cdp_timer.start()
+        self._poll_cdp_async()
+
+    def lbl_stats_set_safe(self, text: str) -> None:
+        self.lbl_stats.setText(text)
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(10, 10, 10, 10)
-        root_layout.setSpacing(8)
+        root_layout.setContentsMargins(10, 8, 10, 10)
+        root_layout.setSpacing(7)
 
-        # ---- Top Config Group ----
-        cfg_box = QGroupBox("Cấu hình thư mục & tham số vận hành")
-        cfg_grid = QHBoxLayout(cfg_box)
+        # ==== ROW 0: Unified Mode Bar + Secretary Toggle + Chrome Debug + Update ====
+        top_bar = QFrame()
+        top_bar.setFrameShape(QFrame.Shape.StyledPanel)
+        top_bar.setStyleSheet("QFrame { background-color: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; }")
+        top_lay = QHBoxLayout(top_bar)
+        top_lay.setContentsMargins(10, 6, 10, 6)
+        top_lay.setSpacing(8)
+
+        lbl_mode = QLabel("Chế độ:")
+        lbl_mode.setStyleSheet("font-weight: bold; color: #0F172A; border: none; background: transparent;")
+        top_lay.addWidget(lbl_mode)
+
+        self.mode_btn_group = QButtonGroup(self)
+        self.mode_btn_group.setExclusive(True)
+        self._mode_buttons: dict[AppMode, QPushButton] = {}
+        mode_btn_style = (
+            "QPushButton { padding: 6px 14px; font-weight: bold; border: 1px solid #94A3B8; "
+            "border-radius: 4px; background-color: #FFFFFF; color: #1E293B; } "
+            "QPushButton:checked { background-color: #1D4ED8; color: #FFFFFF; border-color: #1E40AF; } "
+            "QPushButton:hover:!checked { background-color: #E2E8F0; }"
+        )
+        for m in (AppMode.ACCOUNT_SETUP, AppMode.DATA_ENTRY, AppMode.FULL_PIPELINE):
+            btn = QPushButton(APP_MODE_LABELS[m])
+            btn.setCheckable(True)
+            btn.setStyleSheet(mode_btn_style)
+            btn.clicked.connect(lambda _chk, mode=m: self._set_mode(mode))
+            self.mode_btn_group.addButton(btn)
+            self._mode_buttons[m] = btn
+            top_lay.addWidget(btn)
+
+        top_lay.addSpacing(8)
+        self.chk_use_secretary = QCheckBox("Dùng TK Bí thư (chạy Web)")
+        self.chk_use_secretary.setStyleSheet("font-weight: bold; color: #1E3A8A; border: none; background: transparent;")
+        self.chk_use_secretary.setToolTip(
+            "Tích (mặc định): xử lý cả TK Bí thư (Web) lẫn TK Nhập liệu (App) trên cả 3 chế độ.\n"
+            "Bỏ tích: chỉ xử lý TK Nhập liệu (Desktop App), file thong_tin.txt gồm 2 dòng, không mở Web."
+        )
+        self.chk_use_secretary.toggled.connect(self._on_secretary_toggled)
+        top_lay.addWidget(self.chk_use_secretary)
+
+        top_lay.addStretch()
+
+        self.lbl_cdp = QLabel("○ Chrome Quản trị (9222): Đang kiểm tra...")
+        self.lbl_cdp.setStyleSheet("font-weight: bold; color: #64748B; border: none; background: transparent;")
+        top_lay.addWidget(self.lbl_cdp)
+
+        self.btn_open_chrome_admin = QPushButton("Mở Chrome Quản trị (9222)")
+        self.btn_open_chrome_admin.setStyleSheet(
+            "QPushButton { background-color: #2563EB; color: white; font-weight: bold; padding: 5px 10px; border-radius: 4px; }"
+        )
+        self.btn_open_chrome_admin.clicked.connect(self._on_open_chrome_admin)
+        top_lay.addWidget(self.btn_open_chrome_admin)
+
+        self.btn_update = QPushButton("Cập nhật phần mềm")
+        self.btn_update.setStyleSheet(
+            "QPushButton { background-color: #00695C; color: white; font-weight: bold; padding: 5px 10px; border-radius: 4px; } "
+            "QPushButton:disabled { background-color: #8FB8B2; }"
+        )
+        self.btn_update.clicked.connect(self._on_check_update)
+        top_lay.addWidget(self.btn_update)
+
+        root_layout.addWidget(top_bar)
+
+        # ==== ROW 1: Card A — Account Excel & Unordered Excel Source Folder (Modes 1 & 3) ====
+        self.acc_box = QGroupBox("Nguồn Excel tài khoản & Thư mục file kê khai (100% Excel cục bộ)")
+        acc_form = QFormLayout(self.acc_box)
+        acc_form.setContentsMargins(10, 8, 10, 8)
+        acc_form.setSpacing(6)
+
+        self.ed_acc_excel = QLineEdit()
+        self.ed_acc_excel.setPlaceholderText("Chọn file Excel danh sách tài khoản (.xlsx — hỗ trợ mẫu gọn mới & mẫu A:AA cũ)...")
+        btn_pick_acc = QPushButton("Chọn file...")
+        btn_pick_acc.clicked.connect(self._pick_account_excel)
+        btn_create_tpl = QPushButton("Tạo Excel mẫu")
+        btn_create_tpl.setStyleSheet("QPushButton { background-color: #059669; color: white; font-weight: bold; padding: 4px 10px; }")
+        btn_create_tpl.clicked.connect(self._on_create_template_xlsx)
+        btn_open_acc = QPushButton("Mở Excel")
+        btn_open_acc.clicked.connect(self._on_open_account_excel)
+        acc_form.addRow(
+            "File Excel tài khoản (.xlsx):",
+            self._hbox(self.ed_acc_excel, btn_pick_acc, btn_create_tpl, btn_open_acc),
+        )
+
+        self.ed_excel_src_dir = QLineEdit()
+        self.ed_excel_src_dir.setPlaceholderText("Chọn thư mục chứa các file Excel kê khai lộn xộn (tên file có mã CP-..., QH-..., Đ-...)...")
+        self.btn_pick_excel_src = QPushButton("Chọn thư mục...")
+        self.btn_pick_excel_src.clicked.connect(
+            lambda: self._pick_dir(self.ed_excel_src_dir, "Chọn thư mục chứa các file Excel kê khai lộn xộn")
+        )
+        self.btn_match_now = QPushButton("Ghép & Đối soát → DU_LIEU")
+        self.btn_match_now.setStyleSheet("QPushButton { background-color: #7C3AED; color: white; font-weight: bold; padding: 4px 10px; }")
+        self.btn_match_now.clicked.connect(self._on_reconcile_and_materialize)
+        self.row_excel_src_widget = self._hbox(self.ed_excel_src_dir, self.btn_pick_excel_src, self.btn_match_now)
+        self.lbl_excel_src = QLabel("Thư mục Excel kê khai:")
+        acc_form.addRow(self.lbl_excel_src, self.row_excel_src_widget)
+
+        acc_opts = QHBoxLayout()
+        acc_opts.addWidget(QLabel("Lọc Xã/phường:"))
+        self.ed_filter_ward = QLineEdit()
+        self.ed_filter_ward.setPlaceholderText("Để trống = chạy tất cả")
+        self.ed_filter_ward.setMaximumWidth(240)
+        acc_opts.addWidget(self.ed_filter_ward)
+
+        self.chk_acc_retry = QCheckBox("Chạy lại dòng lỗi")
+        self.chk_acc_dryrun = QCheckBox("Chạy thử (Dry-run)")
+        self.chk_must_change_reset = QCheckBox("Reset cả TK đang 'Phải đổi MK'")
+        self.chk_must_change_reset.setToolTip(
+            "Mặc định bỏ qua TK đang ở trạng thái 'Phải đổi mật khẩu' trên web để không làm hỏng MK tạm cũ. "
+            "Chỉ tích khi bạn muốn cấp lại MK tạm mới cho các TK này."
+        )
+        acc_opts.addSpacing(12)
+        acc_opts.addWidget(self.chk_acc_retry)
+        acc_opts.addWidget(self.chk_acc_dryrun)
+        acc_opts.addWidget(self.chk_must_change_reset)
+        acc_opts.addStretch()
+        acc_form.addRow("Tùy chọn Lấy/Đổi MK:", acc_opts)
+
+        root_layout.addWidget(self.acc_box)
+
+        # ==== ROW 2: Card B — Data Entry Config (Modes 2 & 3) ====
+        self.cfg_box = QGroupBox("Cấu hình Nhập liệu & vận hành (DU_LIEU / BAO_CAO / Desktop App)")
+        cfg_grid = QHBoxLayout(self.cfg_box)
+        cfg_grid.setContentsMargins(10, 8, 10, 8)
 
         left_form = QFormLayout()
         self.ed_data_dir = QLineEdit()
@@ -157,15 +335,9 @@ class MainWindow(QMainWindow):
         right_form.addRow("Tham số ổn định:", nums_row)
 
         opts_row = QHBoxLayout()
-        self.chk_use_secretary = QCheckBox("Dùng TK Bí thư (chạy Web)")
-        self.chk_use_secretary.setToolTip(
-            "Tích (mặc định): file .txt gồm 3 dòng (TK|MK Bí thư, TK|MK nhập liệu, Mã đơn vị) -> chạy đủ 10 bước Web + App.\n"
-            "Bỏ tích: file .txt gồm 2 dòng (TK|MK nhập liệu, Mã đơn vị) -> chỉ nhập liệu & giao nộp trên Desktop App, không mở Web."
-        )
         self.chk_chrome = QCheckBox("Dùng Google Chrome cài sẵn")
         self.chk_headless = QCheckBox("Chạy ẩn trình duyệt Web")
         self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → ghi log, chuyển đơn vị khác")
-        opts_row.addWidget(self.chk_use_secretary)
         opts_row.addWidget(self.chk_chrome)
         opts_row.addWidget(self.chk_headless)
         opts_row.addWidget(self.chk_continue_on_error)
@@ -174,10 +346,49 @@ class MainWindow(QMainWindow):
 
         cfg_grid.addLayout(left_form, 1)
         cfg_grid.addLayout(right_form, 1)
-        root_layout.addWidget(cfg_box)
+        root_layout.addWidget(self.cfg_box)
 
-        # ---- Action Bar ----
-        action_row = QHBoxLayout()
+        # ==== ROW 3: Mode-Specific Action Bars + Shared Emergency Stop ====
+        action_outer = QHBoxLayout()
+
+        # --- Mode 1 Action Buttons ---
+        self.bar_mode1 = QWidget()
+        m1_lay = QHBoxLayout(self.bar_mode1)
+        m1_lay.setContentsMargins(0, 0, 0, 0)
+        m1_lay.setSpacing(6)
+
+        self.btn_m1_reload = QPushButton("1. Xem trước Excel TK")
+        self.btn_m1_reload.setMinimumHeight(36)
+        self.btn_m1_reload.clicked.connect(self._on_preview_account_excel)
+
+        self.btn_m1_run = QPushButton("2. Bắt đầu Lấy & Đổi TK/MK")
+        self.btn_m1_run.setMinimumHeight(36)
+        self.btn_m1_run.setStyleSheet(
+            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 14px; } "
+            "QPushButton:disabled { background-color: #9EB5A7; }"
+        )
+        self.btn_m1_run.clicked.connect(self._on_run_mode1_account_setup)
+
+        self.btn_m1_resolve = QPushButton("Tự dò TK (F/K)")
+        self.btn_m1_resolve.setMinimumHeight(36)
+        self.btn_m1_resolve.setStyleSheet("QPushButton { background-color: #4F46E5; color: white; font-weight: bold; padding: 0 10px; }")
+        self.btn_m1_resolve.clicked.connect(self._on_run_resolve_accounts)
+
+        self.btn_m1_org = QPushButton("Lấy Mã cơ quan (/to-chuc)")
+        self.btn_m1_org.setMinimumHeight(36)
+        self.btn_m1_org.setStyleSheet("QPushButton { background-color: #D97706; color: white; font-weight: bold; padding: 0 10px; }")
+        self.btn_m1_org.clicked.connect(self._on_run_fetch_org_codes)
+
+        for b in (self.btn_m1_reload, self.btn_m1_run, self.btn_m1_resolve, self.btn_m1_org):
+            m1_lay.addWidget(b)
+        action_outer.addWidget(self.bar_mode1)
+
+        # --- Mode 2 Action Buttons (100% of v1.1.1 preserved!) ---
+        self.bar_mode2 = QWidget()
+        m2_lay = QHBoxLayout(self.bar_mode2)
+        m2_lay.setContentsMargins(0, 0, 0, 0)
+        m2_lay.setSpacing(6)
+
         self.btn_preview = QPushButton("1. Xem trước & Kiểm tra hàng đợi")
         self.btn_preview.setMinimumHeight(36)
         self.btn_preview.clicked.connect(self._on_preview_queue)
@@ -185,19 +396,28 @@ class MainWindow(QMainWindow):
         self.btn_start = QPushButton("2. Bắt đầu / Tiếp tục chạy")
         self.btn_start.setMinimumHeight(36)
         self.btn_start.setEnabled(False)
-        self.btn_start.setStyleSheet("QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 14px; } QPushButton:disabled { background-color: #9EB5A7; }")
+        self.btn_start.setStyleSheet(
+            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 14px; } "
+            "QPushButton:disabled { background-color: #9EB5A7; }"
+        )
         self.btn_start.clicked.connect(self._on_start_run)
 
         self.btn_run_selected = QPushButton("Chạy đơn vị đang chọn")
         self.btn_run_selected.setMinimumHeight(36)
         self.btn_run_selected.setEnabled(False)
-        self.btn_run_selected.setStyleSheet("QPushButton { background-color: #1565C0; color: white; font-weight: bold; padding: 0 12px; } QPushButton:disabled { background-color: #9BB5D1; }")
+        self.btn_run_selected.setStyleSheet(
+            "QPushButton { background-color: #1565C0; color: white; font-weight: bold; padding: 0 12px; } "
+            "QPushButton:disabled { background-color: #9BB5D1; }"
+        )
         self.btn_run_selected.clicked.connect(self._on_run_selected)
 
         self.btn_remove_selected = QPushButton("Xóa khỏi hàng đợi")
         self.btn_remove_selected.setMinimumHeight(36)
         self.btn_remove_selected.setEnabled(False)
-        self.btn_remove_selected.setStyleSheet("QPushButton { background-color: #B26A00; color: white; font-weight: bold; padding: 0 12px; } QPushButton:disabled { background-color: #D2BA96; }")
+        self.btn_remove_selected.setStyleSheet(
+            "QPushButton { background-color: #B26A00; color: white; font-weight: bold; padding: 0 12px; } "
+            "QPushButton:disabled { background-color: #D2BA96; }"
+        )
         self.btn_remove_selected.clicked.connect(self._on_remove_selected)
 
         self.btn_rescan = QPushButton("Quét bổ sung hàng đợi")
@@ -212,18 +432,7 @@ class MainWindow(QMainWindow):
         self.btn_open_report.setMinimumHeight(36)
         self.btn_open_report.clicked.connect(self._on_open_report_dir)
 
-        self.btn_update = QPushButton("Cập nhật phần mềm")
-        self.btn_update.setMinimumHeight(36)
-        self.btn_update.setStyleSheet("QPushButton { background-color: #00695C; color: white; font-weight: bold; padding: 0 12px; } QPushButton:disabled { background-color: #8FB8B2; }")
-        self.btn_update.clicked.connect(self._on_check_update)
-
-        self.btn_stop = QPushButton("DỪNG KHẨN CẤP (Ctrl+Shift+Q)")
-        self.btn_stop.setMinimumHeight(36)
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.setStyleSheet("QPushButton { background-color: #C62828; color: white; font-weight: bold; padding: 0 16px; } QPushButton:disabled { background-color: #D9A0A0; }")
-        self.btn_stop.clicked.connect(self._on_emergency_stop)
-
-        for b in [
+        for b in (
             self.btn_preview,
             self.btn_start,
             self.btn_run_selected,
@@ -231,29 +440,104 @@ class MainWindow(QMainWindow):
             self.btn_rescan,
             self.btn_health,
             self.btn_open_report,
-            self.btn_update,
-        ]:
-            action_row.addWidget(b)
-        action_row.addStretch()
-        action_row.addWidget(self.btn_stop)
-        root_layout.addLayout(action_row)
+        ):
+            m2_lay.addWidget(b)
+        action_outer.addWidget(self.bar_mode2)
 
-        # ---- Progress & KPI Summary ----
+        # --- Mode 3 Action Buttons (Toàn trình) ---
+        self.bar_mode3 = QWidget()
+        m3_lay = QHBoxLayout(self.bar_mode3)
+        m3_lay.setContentsMargins(0, 0, 0, 0)
+        m3_lay.setSpacing(6)
+
+        self.btn_m3_preview = QPushButton("1. Kiểm tra Excel & Đối soát")
+        self.btn_m3_preview.setMinimumHeight(36)
+        self.btn_m3_preview.clicked.connect(self._on_reconcile_and_materialize)
+
+        self.btn_m3_run_full = QPushButton("2. Chạy Toàn trình (Lấy/Đổi MK → Ghép → Nhập liệu)")
+        self.btn_m3_run_full.setMinimumHeight(36)
+        self.btn_m3_run_full.setStyleSheet(
+            "QPushButton { background-color: #1B6B3A; color: white; font-weight: bold; padding: 0 16px; } "
+            "QPushButton:disabled { background-color: #9EB5A7; }"
+        )
+        self.btn_m3_run_full.clicked.connect(self._on_run_mode3_full_pipeline)
+
+        self.btn_m3_run_sel = QPushButton("Chạy đơn vị đang chọn")
+        self.btn_m3_run_sel.setMinimumHeight(36)
+        self.btn_m3_run_sel.setEnabled(False)
+        self.btn_m3_run_sel.setStyleSheet(
+            "QPushButton { background-color: #1565C0; color: white; font-weight: bold; padding: 0 12px; } "
+            "QPushButton:disabled { background-color: #9BB5D1; }"
+        )
+        self.btn_m3_run_sel.clicked.connect(self._on_run_selected)
+
+        self.btn_m3_remove = QPushButton("Xóa khỏi hàng đợi")
+        self.btn_m3_remove.setMinimumHeight(36)
+        self.btn_m3_remove.setEnabled(False)
+        self.btn_m3_remove.setStyleSheet(
+            "QPushButton { background-color: #B26A00; color: white; font-weight: bold; padding: 0 12px; } "
+            "QPushButton:disabled { background-color: #D2BA96; }"
+        )
+        self.btn_m3_remove.clicked.connect(self._on_remove_selected)
+
+        self.btn_m3_report = QPushButton("Mở thư mục BAO_CAO")
+        self.btn_m3_report.setMinimumHeight(36)
+        self.btn_m3_report.clicked.connect(self._on_open_report_dir)
+
+        for b in (self.btn_m3_preview, self.btn_m3_run_full, self.btn_m3_run_sel, self.btn_m3_remove, self.btn_m3_report):
+            m3_lay.addWidget(b)
+        action_outer.addWidget(self.bar_mode3)
+
+        action_outer.addStretch()
+
+        self.btn_stop = QPushButton("DỪNG KHẨN CẤP (Ctrl+Shift+Q)")
+        self.btn_stop.setMinimumHeight(36)
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.setStyleSheet(
+            "QPushButton { background-color: #C62828; color: white; font-weight: bold; padding: 0 14px; } "
+            "QPushButton:disabled { background-color: #D9A0A0; }"
+        )
+        self.btn_stop.clicked.connect(self._on_emergency_stop)
+        action_outer.addWidget(self.btn_stop)
+
+        root_layout.addLayout(action_outer)
+
+        # ==== ROW 4: KPI Summary & Progress ====
         kpi_row = QHBoxLayout()
-        self.lbl_stats = QLabel("Chưa kiểm tra hàng đợi. Bấm '1. Xem trước & Kiểm tra hàng đợi' để bắt đầu.")
+        self.lbl_stats = QLabel("Sẵn sàng. Chọn chế độ ở thanh trên để bắt đầu.")
         self.lbl_stats.setStyleSheet("font-weight: bold; color: #1F4E78;")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress.setFixedWidth(260)
+        self.progress.setFixedWidth(240)
         kpi_row.addWidget(self.lbl_stats, 1)
         kpi_row.addWidget(self.progress)
         root_layout.addLayout(kpi_row)
 
-        # ---- Splitter: Queue Table (Top) + Live Logs (Bottom) ----
+        # ==== ROW 5: Splitter — Table (Top) + Live Masked Log (Bottom) ====
         splitter = QSplitter(Qt.Orientation.Vertical)
 
         self.table = QTableWidget(0, 11)
+        self._configure_queue_table_headers()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumBlockCount(4000)
+        self.log_box.setFont(QFont("Consolas", 9))
+
+        splitter.addWidget(self.table)
+        splitter.addWidget(self.log_box)
+        splitter.setSizes([450, 210])
+        root_layout.addWidget(splitter, 1)
+
+    def _configure_queue_table_headers(self) -> None:
+        self.table.setColumnCount(11)
         self.table.setHorizontalHeaderLabels([
             "STT",
             "Thư mục",
@@ -267,44 +551,91 @@ class MainWindow(QMainWindow):
             "Trạng thái đóng gói",
             "Lỗi / Ghi chú",
         ])
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 48)
-        self.table.setColumnWidth(1, 130)
-        self.table.setColumnWidth(2, 165)
-        self.table.setColumnWidth(3, 220)
-        self.table.setColumnWidth(4, 210)
-        self.table.setColumnWidth(5, 135)
-        self.table.setColumnWidth(6, 210)
-        self.table.setColumnWidth(7, 115)
-        self.table.setColumnWidth(8, 120)
-        self.table.setColumnWidth(9, 190)
+        widths = [48, 135, 165, 220, 210, 135, 210, 115, 120, 190]
+        for i, w in enumerate(widths):
+            self.table.setColumnWidth(i, w)
 
-        self.log_box = QPlainTextEdit()
-        self.log_box.setReadOnly(True)
-        self.log_box.setMaximumBlockCount(4000)
-        self.log_box.setFont(QFont("Consolas", 9))
-
-        splitter.addWidget(self.table)
-        splitter.addWidget(self.log_box)
-        splitter.setSizes([470, 220])
-        root_layout.addWidget(splitter, 1)
+    def _configure_account_table_headers(self) -> None:
+        self.table.setColumnCount(12)
+        self.table.setHorizontalHeaderLabels([
+            "STT",
+            "Hàng",
+            "Xã, phường",
+            "Đơn vị",
+            "Mã hồ sơ",
+            "TK nhập liệu",
+            "MK nhập liệu",
+            "TT Đổi MK ĐV",
+            "TK bí thư",
+            "MK bí thư",
+            "TT Đổi MK BT",
+            "TT Web / Ghi chú",
+        ])
+        widths = [46, 52, 145, 215, 160, 175, 105, 120, 155, 105, 120]
+        for i, w in enumerate(widths):
+            self.table.setColumnWidth(i, w)
 
     @staticmethod
     def _hbox(*widgets) -> QWidget:
         w = QWidget()
         lay = QHBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(5)
         for item in widgets:
             lay.addWidget(item)
         return w
 
+    # ------------------------------------------------------------------
+    # Mode Switching & Configuration Persistence
+    # ------------------------------------------------------------------
+    def _set_mode(self, mode: AppMode) -> None:
+        if self._is_busy:
+            self._mode_buttons[self._current_mode].setChecked(True)
+            return
+        self._current_mode = mode
+        self._mode_buttons[mode].setChecked(True)
+
+        is_m1 = mode == AppMode.ACCOUNT_SETUP
+        is_m2 = mode == AppMode.DATA_ENTRY
+        is_m3 = mode == AppMode.FULL_PIPELINE
+
+        self.acc_box.setVisible(is_m1 or is_m3)
+        self.cfg_box.setVisible(is_m2 or is_m3)
+        self.bar_mode1.setVisible(is_m1)
+        self.bar_mode2.setVisible(is_m2)
+        self.bar_mode3.setVisible(is_m3)
+        self.lbl_cdp.setVisible(is_m1 or is_m3)
+        self.btn_open_chrome_admin.setVisible(is_m1 or is_m3)
+
+        if is_m1:
+            self._configure_account_table_headers()
+            if self.ed_acc_excel.text().strip() and Path(self.ed_acc_excel.text().strip()).exists():
+                self._reload_account_excel_table()
+            else:
+                self.table.setRowCount(0)
+                self.lbl_stats.setText("Chế độ 1 (Lấy & đổi TK/MK): Chọn File Excel tài khoản (.xlsx) hoặc bấm 'Tạo Excel mẫu'.")
+        else:
+            self._configure_queue_table_headers()
+            if self._validated_units or self._preview_issues:
+                self._render_preview_table(self._validated_units, self._preview_issues)
+            elif self._state_manager is not None:
+                self._refresh_table_from_state()
+            else:
+                self.table.setRowCount(0)
+                if is_m2:
+                    self.lbl_stats.setText("Chế độ 2 (Nhập liệu): Bấm '1. Xem trước & Kiểm tra hàng đợi' để bắt đầu.")
+                else:
+                    self.lbl_stats.setText("Chế độ 3 (Toàn trình): Chọn File Excel tài khoản + Thư mục Excel kê khai rồi bấm '2. Chạy Toàn trình'.")
+
+        self._collect_config()
+
+    def _on_secretary_toggled(self, checked: bool) -> None:
+        self._collect_config()
+        mode_txt = "CÓ dùng TK Bí thư (Web + App)" if checked else "KHÔNG dùng TK Bí thư (chỉ Desktop App, 2 dòng)"
+        self.bridge.log_signal.emit("INFO", f"[Cấu hình] Đã chuyển sang: {mode_txt}.")
+
     def _pick_dir(self, line_edit: QLineEdit, title: str) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, title, line_edit.text() or str(Path.home()))
+        chosen = QFileDialog.getExistingDirectory(self, title, line_edit.text() or str(get_app_base_dir()))
         if chosen:
             line_edit.setText(chosen)
 
@@ -314,6 +645,51 @@ class MainWindow(QMainWindow):
         )
         if chosen:
             self.ed_desktop_exe.setText(chosen)
+
+    def _pick_account_excel(self) -> None:
+        cur = self.ed_acc_excel.text().strip()
+        initial = str(Path(cur).parent) if cur else str(get_app_base_dir())
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "Chọn file Excel danh sách tài khoản (.xlsx)", initial, "Excel Workbook (*.xlsx)"
+        )
+        if chosen:
+            self.ed_acc_excel.setText(chosen)
+            self._collect_config()
+            if self._current_mode == AppMode.ACCOUNT_SETUP:
+                self._reload_account_excel_table()
+
+    def _on_create_template_xlsx(self) -> None:
+        save_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Lưu file Excel tài khoản mẫu (.xlsx)",
+            str(get_app_base_dir() / "VTVL_TaiKhoan_Mau.xlsx"),
+            "Excel Workbook (*.xlsx)",
+        )
+        if not save_path:
+            return
+        try:
+            dest = create_account_template_xlsx(save_path)
+            self.ed_acc_excel.setText(str(dest))
+            self._collect_config()
+            self.bridge.log_signal.emit("INFO", f"[Excel mẫu] Đã tạo file Excel mẫu gọn chuẩn tại: {dest}")
+            ans = QMessageBox.question(
+                self,
+                "Đã tạo file Excel mẫu",
+                f"Đã tạo thành công file Excel mẫu tại:\n{dest}\n\nBạn có muốn mở file để điền danh sách đơn vị ngay không?\n"
+                f"(Nhớ đóng file trong Excel trước khi bấm Chạy trên tool.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                os.startfile(str(dest))
+        except Exception as exc:
+            QMessageBox.critical(self, "Lỗi tạo file Excel mẫu", str(exc))
+
+    def _on_open_account_excel(self) -> None:
+        p = self.ed_acc_excel.text().strip()
+        if not p or not Path(p).exists():
+            QMessageBox.warning(self, "Chưa có file", "Hãy chọn file Excel tài khoản (.xlsx) hợp lệ trước.")
+            return
+        os.startfile(p)
 
     def _load_config_into_ui(self) -> None:
         base_dir = get_app_base_dir()
@@ -332,7 +708,21 @@ class MainWindow(QMainWindow):
         self.chk_headless.setChecked(self.config.headless_web)
         self.chk_continue_on_error.setChecked(self.config.continue_on_unit_error)
 
+        self.ed_acc_excel.setText(self.config.account_excel_path)
+        self.ed_excel_src_dir.setText(self.config.excel_source_dir)
+        self.ed_filter_ward.setText(self.config.filter_ward)
+        self.chk_acc_retry.setChecked(self.config.retry_failed_accounts)
+        self.chk_acc_dryrun.setChecked(self.config.dry_run_accounts)
+        self.chk_must_change_reset.setChecked(self.config.must_change_reset)
+
+        try:
+            saved_mode = AppMode(self.config.app_mode)
+        except Exception:
+            saved_mode = AppMode.DATA_ENTRY
+        self._set_mode(saved_mode)
+
     def _collect_config(self) -> RunConfig:
+        cdp_port = self.sp_cdp.value()
         cfg = RunConfig(
             data_root_dir=self.ed_data_dir.text().strip(),
             report_root_dir=self.ed_report_dir.text().strip(),
@@ -341,7 +731,7 @@ class MainWindow(QMainWindow):
             period_label=self.ed_period.text().strip(),
             return_reason=self.ed_reason.text().strip(),
             explanation_text=self.ed_reason.text().strip(),
-            cdp_port=self.sp_cdp.value(),
+            cdp_port=cdp_port,
             action_timeout_sec=self.sp_timeout.value(),
             max_retries=self.sp_retries.value(),
             folder_stability_sec=self.sp_stability.value(),
@@ -349,6 +739,14 @@ class MainWindow(QMainWindow):
             use_installed_chrome=self.chk_chrome.isChecked(),
             continue_on_unit_error=self.chk_continue_on_error.isChecked(),
             use_secretary_account=self.chk_use_secretary.isChecked(),
+            app_mode=self._current_mode.value,
+            account_excel_path=self.ed_acc_excel.text().strip(),
+            excel_source_dir=self.ed_excel_src_dir.text().strip(),
+            filter_ward=self.ed_filter_ward.text().strip(),
+            retry_failed_accounts=self.chk_acc_retry.isChecked(),
+            dry_run_accounts=self.chk_acc_dryrun.isChecked(),
+            must_change_reset=self.chk_must_change_reset.isChecked(),
+            admin_cdp_url=f"http://127.0.0.1:{cdp_port}",
         )
         self.config = cfg
         save_config(cfg)
@@ -369,6 +767,471 @@ class MainWindow(QMainWindow):
             require_secretary=cfg.use_secretary_account,
         )
 
+    # ------------------------------------------------------------------
+    # Admin Chrome Debug (CDP 9222) Poller & Launcher
+    # ------------------------------------------------------------------
+    def _poll_cdp_async(self) -> None:
+        if self._cdp_probing or self._current_mode == AppMode.DATA_ENTRY:
+            return
+        self._cdp_probing = True
+        cdp_url = f"http://127.0.0.1:{self.sp_cdp.value()}"
+
+        def _probe():
+            try:
+                ok, browser = check_cdp_status(cdp_url, timeout=1.2)
+                self.bridge.cdp_status_signal.emit(ok, browser)
+            finally:
+                self._cdp_probing = False
+
+        threading.Thread(target=_probe, daemon=True).start()
+
+    def _on_cdp_status_updated(self, ok: bool, browser: str) -> None:
+        port = self.sp_cdp.value()
+        if ok:
+            self.lbl_cdp.setText(f"● Chrome Quản trị ({port}): Sẵn sàng")
+            self.lbl_cdp.setStyleSheet("font-weight: bold; color: #15803D; border: none; background: transparent;")
+        else:
+            self.lbl_cdp.setText(f"○ Chrome Quản trị ({port}): Chưa mở")
+            self.lbl_cdp.setStyleSheet("font-weight: bold; color: #B45309; border: none; background: transparent;")
+
+    def _on_open_chrome_admin(self) -> None:
+        port = self.sp_cdp.value()
+        try:
+            launch_chrome_debug(cdp_port=port)
+            self.bridge.log_signal.emit(
+                "INFO",
+                f"[Chrome Quản trị] Đã mở Google Chrome Debug (port {port}). "
+                "Hãy đăng nhập thủ công tài khoản quản trị thành phố trên cửa sổ Chrome vừa mở!",
+            )
+            QTimer.singleShot(1500, self._poll_cdp_async)
+        except Exception as exc:
+            QMessageBox.critical(self, "Không mở được Chrome Quản trị", str(exc))
+
+    # ------------------------------------------------------------------
+    # MODE 1: Account Excel Preview, Temp Pwd + Password Change, Utilities
+    # ------------------------------------------------------------------
+    def _require_valid_account_excel(self) -> Optional[str]:
+        p = self.ed_acc_excel.text().strip()
+        if not p or not Path(p).exists():
+            QMessageBox.warning(
+                self,
+                "Chưa chọn file Excel tài khoản",
+                "Vui lòng chọn file Excel tài khoản (.xlsx) hoặc bấm 'Tạo Excel mẫu' trước.",
+            )
+            return None
+        return p
+
+    def _on_preview_account_excel(self) -> None:
+        if not self._require_valid_account_excel():
+            return
+        self._collect_config()
+        self._reload_account_excel_table()
+
+    def _reload_account_excel_table(self) -> None:
+        if self._current_mode != AppMode.ACCOUNT_SETUP:
+            return
+        excel_path = self.ed_acc_excel.text().strip()
+        if not excel_path or not Path(excel_path).exists():
+            return
+        try:
+            store = AccountExcelStore(excel_path, create_backup=False)
+            sheet_name, rows = store.load_rows()
+        except Exception as exc:
+            self.lbl_stats.setText(f"Lỗi đọc file Excel tài khoản: {exc}")
+            return
+
+        fw = self.ed_filter_ward.text().strip()
+        if fw:
+            rows = [r for r in rows if store._ward_filter_matches(r.ward, fw)]
+
+        self._configure_account_table_headers()
+        self.table.setRowCount(len(rows))
+        kk_done = 0
+        bt_done = 0
+        err_cnt = 0
+
+        for idx, r in enumerate(rows):
+            bg: Optional[QColor] = None
+            kk_ok = r.bot_status in (AccountProcessStatus.SUCCESS.value, AccountProcessStatus.SKIPPED_NO_FORCE_CHANGE.value)
+            bt_ok = r.bt_bot_status in (AccountProcessStatus.SUCCESS.value, AccountProcessStatus.SKIPPED_NO_FORCE_CHANGE.value)
+            if kk_ok:
+                kk_done += 1
+            if bt_ok:
+                bt_done += 1
+            has_err = any(
+                "FAILED" in st or "ERROR" in st or "EXHAUSTED" in st or "NOT_FOUND" in st or "AMBIGUOUS" in st
+                for st in (r.bot_status, r.bt_bot_status, r.web_status)
+            )
+            if has_err:
+                err_cnt += 1
+                bg = QColor("#FCE4D6")
+            elif kk_ok and (bt_ok or not self.chk_use_secretary.isChecked()):
+                bg = QColor("#E2EFDA")
+            elif r.kekhai_password or r.pheduyet_password:
+                bg = QColor("#FFF2CC")
+
+            note_parts = [x for x in (r.web_status, r.bot_error_note, r.bt_bot_error_note, r.web_note) if x]
+            vals = [
+                str(idx + 1),
+                str(r.row_index),
+                r.ward,
+                r.unit_name,
+                r.doc_code,
+                r.kekhai_username,
+                _mask_pwd_cell(r.effective_kekhai_password),
+                r.bot_status or "Chờ",
+                r.pheduyet_username,
+                _mask_pwd_cell(r.effective_pheduyet_password),
+                r.bt_bot_status or ("Bỏ qua" if not self.chk_use_secretary.isChecked() else "Chờ"),
+                " | ".join(note_parts[:2]),
+            ]
+            self._fill_row(idx, vals, bg)
+
+        total = len(rows)
+        self.progress.setValue(int((kk_done / max(1, total)) * 100) if total else 0)
+        self.lbl_stats.setText(
+            f"Sheet '{sheet_name}' | Tổng dòng: {total} | Đổi MK ĐV xong: {kk_done}/{total} | "
+            f"Đổi MK BT xong: {bt_done}/{total} | Lỗi/Cảnh báo: {err_cnt}"
+        )
+
+    def _on_run_mode1_account_setup(self) -> None:
+        if self._is_busy:
+            return
+        excel_path = self._require_valid_account_excel()
+        if not excel_path:
+            return
+        cfg = self._collect_config()
+        self._init_managers()
+        assert self._report_manager is not None
+        logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
+
+        self._account_engine = AccountWorkflowEngine(
+            config=cfg,
+            logger=logger,
+            masker=get_secret_masker(),
+            on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+        )
+        self._set_controls_running(True)
+        self.lbl_stats.setText("Đang chạy Chế độ 1: Lấy MK tạm & Đổi mật khẩu (Bí thư Web + Nhập liệu App)...")
+
+        def _worker():
+            try:
+                summary: AccountSetupSummary = self._account_engine.run_account_setup(
+                    excel_path=excel_path,
+                    use_secretary=cfg.use_secretary_account,
+                    filter_ward=cfg.filter_ward,
+                    retry_failed=cfg.retry_failed_accounts,
+                    dry_run=cfg.dry_run_accounts,
+                    must_change_reset=cfg.must_change_reset,
+                )
+                if summary.stopped_early and summary.error_message:
+                    self.bridge.account_op_done_signal.emit(False, f"{summary.error_message}\n\n{summary.summary_text}")
+                else:
+                    self.bridge.account_op_done_signal.emit(True, f"Hoàn tất Lấy & Đổi TK/MK!\n{summary.summary_text}")
+            except Exception as exc:
+                logger.exception("Lỗi Chế độ 1: %s", exc)
+                self.bridge.account_op_done_signal.emit(False, str(exc))
+
+        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        self._worker_thread.start()
+
+    def _on_run_resolve_accounts(self) -> None:
+        if self._is_busy:
+            return
+        excel_path = self._require_valid_account_excel()
+        if not excel_path:
+            return
+        cfg = self._collect_config()
+        self._init_managers()
+        assert self._report_manager is not None
+        logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
+
+        self._account_engine = AccountWorkflowEngine(
+            config=cfg,
+            logger=logger,
+            masker=get_secret_masker(),
+            on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+        )
+        self._set_controls_running(True)
+        self.lbl_stats.setText("Đang tự dò tên tài khoản (F / K) từ /nguoi-dung...")
+
+        def _worker():
+            try:
+                res = self._account_engine.run_resolve_accounts(
+                    excel_path=excel_path,
+                    use_secretary=cfg.use_secretary_account,
+                    filter_ward=cfg.filter_ward,
+                    dry_run=cfg.dry_run_accounts,
+                )
+                self.bridge.account_op_done_signal.emit(True, f"Hoàn tất Tự dò TK (F/K): đã xử lý {len(res)} dòng.")
+            except Exception as exc:
+                logger.error("Lỗi Tự dò TK: %s", exc)
+                self.bridge.account_op_done_signal.emit(False, str(exc))
+
+        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        self._worker_thread.start()
+
+    def _on_run_fetch_org_codes(self) -> None:
+        if self._is_busy:
+            return
+        excel_path = self._require_valid_account_excel()
+        if not excel_path:
+            return
+        cfg = self._collect_config()
+        self._init_managers()
+        assert self._report_manager is not None
+        logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
+
+        self._account_engine = AccountWorkflowEngine(
+            config=cfg,
+            logger=logger,
+            masker=get_secret_masker(),
+            on_excel_updated=self.bridge.account_table_refresh_signal.emit,
+        )
+        self._set_controls_running(True)
+        self.lbl_stats.setText("Đang tra cứu Mã cơ quan từ Cây tổ chức (/to-chuc)...")
+
+        def _worker():
+            try:
+                counts = self._account_engine.run_fetch_org_codes(
+                    excel_path=excel_path,
+                    filter_ward=cfg.filter_ward,
+                    dry_run=cfg.dry_run_accounts,
+                )
+                self.bridge.account_op_done_signal.emit(True, f"Hoàn tất Lấy Mã cơ quan (/to-chuc): {counts}")
+            except Exception as exc:
+                logger.error("Lỗi Lấy Mã cơ quan: %s", exc)
+                self.bridge.account_op_done_signal.emit(False, str(exc))
+
+        self._worker_thread = threading.Thread(target=_worker, daemon=True)
+        self._worker_thread.start()
+
+    def _on_account_op_done(self, ok: bool, message: str) -> None:
+        self._set_controls_running(False)
+        if self._current_mode == AppMode.ACCOUNT_SETUP:
+            self._reload_account_excel_table()
+        if ok:
+            QMessageBox.information(self, "Hoàn tất", message)
+        else:
+            QMessageBox.warning(self, "Đã dừng / Có lỗi", message)
+
+    # ------------------------------------------------------------------
+    # Unordered Excel Matcher & Materializer (Modes 1 & 3)
+    # ------------------------------------------------------------------
+    def _on_reconcile_and_materialize(self) -> None:
+        if self._is_busy:
+            return
+        excel_path = self._require_valid_account_excel()
+        if not excel_path:
+            return
+        src_dir = self.ed_excel_src_dir.text().strip()
+        if not src_dir or not Path(src_dir).exists():
+            QMessageBox.warning(
+                self,
+                "Chưa chọn thư mục Excel kê khai",
+                "Vui lòng chọn thư mục chứa các file Excel kê khai lộn xộn trước khi ghép đối soát.",
+            )
+            return
+
+        cfg = self._collect_config()
+        self._init_managers()
+        assert self._report_manager is not None
+        logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
+
+        self._set_controls_running(True)
+        self.lbl_stats.setText("Đang đối soát Mã hồ sơ và ghép file Excel kê khai vào DU_LIEU...")
+
+        def _worker():
+            try:
+                report = reconcile_accounts_with_excels(
+                    account_excel_path=excel_path,
+                    excel_source_dir=src_dir,
+                    use_secretary=cfg.use_secretary_account,
+                    filter_ward=cfg.filter_ward,
+                    logger=logger,
+                )
+                if report.matched:
+                    materialize_du_lieu(report, cfg.data_root_dir, logger=logger)
+                report_xlsx = Path(cfg.report_root_dir) / "doi_soat_ghep_file.xlsx"
+                export_match_report_xlsx(report, report_xlsx)
+                self.bridge.match_done_signal.emit(report, str(report_xlsx))
+            except Exception as exc:
+                logger.exception("Lỗi ghép đối soát Excel: %s", exc)
+                self.bridge.match_done_signal.emit(None, str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_match_done(self, report: Optional[MatchReport], info: str) -> None:
+        self._set_controls_running(False)
+        if report is None:
+            QMessageBox.critical(self, "Lỗi ghép đối soát Excel", info)
+            return
+        self._last_match_report = report
+
+        details = [f"Tổng quan đối soát: {report.summary_text}", f"Báo cáo chi tiết lưu tại: {info}"]
+        if report.missing_excel:
+            preview = ", ".join(x.doc_code for x in report.missing_excel[:8])
+            details.append(f"\n• Thiếu file Excel ({len(report.missing_excel)}): {preview}")
+        if report.duplicate_excel:
+            preview = ", ".join(x.doc_code for x in report.duplicate_excel[:8])
+            details.append(f"\n• Trùng ≥2 file Excel ({len(report.duplicate_excel)}): {preview}")
+        if report.missing_doc_code or report.missing_credentials:
+            details.append(
+                f"\n• Thiếu Mã hồ sơ ({len(report.missing_doc_code)}) / Thiếu TK-MK ({len(report.missing_credentials)})"
+            )
+        if report.extra_excel or report.no_code_excel:
+            details.append(
+                f"\n• File Excel dư ({len(report.extra_excel)}) / Không có mã trong tên file ({len(report.no_code_excel)})"
+            )
+
+        QMessageBox.information(self, "Kết quả ghép & đối soát Excel → DU_LIEU", "\n".join(details))
+        if self._current_mode in (AppMode.DATA_ENTRY, AppMode.FULL_PIPELINE) and report.matched:
+            self._on_preview_queue()
+
+    # ------------------------------------------------------------------
+    # MODE 3: Toàn trình (Pha 1 -> Pha 2 -> Ghép -> Pha 3 Nhập liệu)
+    # ------------------------------------------------------------------
+    def _on_run_mode3_full_pipeline(self) -> None:
+        if self._is_busy:
+            return
+        excel_path = self._require_valid_account_excel()
+        if not excel_path:
+            return
+        src_dir = self.ed_excel_src_dir.text().strip()
+        if not src_dir or not Path(src_dir).exists():
+            QMessageBox.warning(
+                self,
+                "Thiếu thư mục Excel kê khai",
+                "Chế độ Toàn trình cần chọn cả File Excel tài khoản VÀ Thư mục chứa các file Excel kê khai lộn xộn.",
+            )
+            return
+
+        cfg = self._collect_config()
+        self._init_managers()
+        assert self._report_manager and self._state_manager and self._queue_manager
+        logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
+
+        if self._engine is not None:
+            try:
+                self._engine.web_driver.close()
+            except Exception:
+                pass
+
+        self._account_engine = AccountWorkflowEngine(
+            config=cfg,
+            logger=logger,
+            masker=get_secret_masker(),
+        )
+        self._engine = WorkflowEngine(
+            config=cfg,
+            state_manager=self._state_manager,
+            report_manager=self._report_manager,
+            queue_manager=self._queue_manager,
+            logger=logger,
+            on_state_changed=self.bridge.state_signal.emit,
+            on_queue_changed=self.bridge.queue_signal.emit,
+            on_engine_stopped=None,  # Managed by full-pipeline wrapper
+        )
+
+        self._set_controls_running(True)
+        self.lbl_stats.setText("Chế độ Toàn trình: Đang chạy Pha 1–2 (Lấy & Đổi TK/MK)...")
+
+        def _full_worker():
+            try:
+                # ---- PHASE 1 & 2: Account Setup ----
+                acc_summary = self._account_engine.run_account_setup(
+                    excel_path=excel_path,
+                    use_secretary=cfg.use_secretary_account,
+                    filter_ward=cfg.filter_ward,
+                    retry_failed=cfg.retry_failed_accounts,
+                    dry_run=cfg.dry_run_accounts,
+                    must_change_reset=cfg.must_change_reset,
+                )
+                if acc_summary.stopped_early:
+                    self.bridge.finished_signal.emit(
+                        False,
+                        f"Toàn trình dừng ở Pha 1–2: {acc_summary.error_message}\n{acc_summary.summary_text}",
+                    )
+                    return
+
+                if cfg.dry_run_accounts:
+                    self.bridge.finished_signal.emit(
+                        True,
+                        f"[DRY-RUN] Đã chạy thử xong Pha 1–2 (không chạy Nhập liệu thật).\n{acc_summary.summary_text}",
+                    )
+                    return
+
+                # ---- PHASE 2.5: Match unordered Excels & materialize DU_LIEU (PA1) ----
+                self.bridge.status_label_signal.emit("Toàn trình: Đang đối soát & ghép file Excel kê khai vào DU_LIEU...")
+                report = reconcile_accounts_with_excels(
+                    account_excel_path=excel_path,
+                    excel_source_dir=src_dir,
+                    use_secretary=cfg.use_secretary_account,
+                    filter_ward=cfg.filter_ward,
+                    logger=logger,
+                )
+                report_xlsx = Path(cfg.report_root_dir) / "doi_soat_ghep_file.xlsx"
+                export_match_report_xlsx(report, report_xlsx)
+                logger.info("[Toàn trình] Kết quả đối soát: %s (chi tiết: %s)", report.summary_text, report_xlsx.name)
+
+                if not report.matched:
+                    self.bridge.finished_signal.emit(
+                        False,
+                        f"Pha 1–2 xong ({acc_summary.summary_text}), nhưng KHÔNG có đơn vị nào khớp file Excel để chạy Nhập liệu!\n"
+                        f"Chi tiết đối soát: {report.summary_text}\nXem báo cáo tại: {report_xlsx}",
+                    )
+                    return
+
+                materialized_folders = materialize_du_lieu(report, cfg.data_root_dir, logger=logger)
+                matched_folder_names = {p.name for p in materialized_folders}
+
+                # ---- PHASE 3: Validate & run VTVL declaration workflow sequentially ----
+                self.bridge.status_label_signal.emit(
+                    f"Toàn trình — Pha 3: Đang chạy Nhập liệu tuần tự cho {len(materialized_folders)} đơn vị khớp..."
+                )
+                all_valid, val_issues = validate_all_folders(
+                    cfg.data_root_dir,
+                    expected_period=cfg.period_label,
+                    require_secretary=cfg.use_secretary_account,
+                )
+                # Filter to the folders materialized in this batch (while keeping dynamic new folders watched!)
+                batch_units = [u for u in all_valid if u.folder_name in matched_folder_names]
+                if not batch_units:
+                    issue_txt = "; ".join(f"[{i.folder_name}] {i.message}" for i in val_issues[:5])
+                    self.bridge.finished_signal.emit(
+                        False,
+                        f"Các thư mục ghép ra chưa đạt kiểm tra đầu vào: {issue_txt}",
+                    )
+                    return
+
+                for u in batch_units:
+                    self._state_manager.ensure_unit(u)
+                self._validated_units = batch_units
+                self.bridge.queue_signal.emit()
+
+                ok_p3 = self._engine.run_all(
+                    prevalidated_units=batch_units,
+                    auto_watch_new_folders=True,
+                )
+                summary_msg = (
+                    f"Hoàn tất Toàn trình!\n"
+                    f"- Pha 1–2: {acc_summary.summary_text}\n"
+                    f"- Đối soát ghép file: {report.summary_text}\n"
+                    f"- Pha 3 (Nhập liệu): {'Thành công' if ok_p3 else 'Có đơn vị lỗi — xem BAO_CAO\\ket_qua.xlsx'}"
+                )
+                self.bridge.finished_signal.emit(ok_p3, summary_msg)
+            except EmergencyStopError as exc:
+                self.bridge.finished_signal.emit(False, str(exc))
+            except Exception as exc:
+                logger.exception("Lỗi Chế độ Toàn trình: %s", exc)
+                self.bridge.finished_signal.emit(False, f"Lỗi Chế độ Toàn trình: {exc}")
+
+        self._worker_thread = threading.Thread(target=_full_worker, daemon=True)
+        self._worker_thread.start()
+
+    # ------------------------------------------------------------------
+    # MODE 2: Existing VTVL Data-Entry Workflow (100% of v1.1.1 preserved)
+    # ------------------------------------------------------------------
     def _on_preview_queue(self) -> None:
         cfg = self._collect_config()
         self._init_managers()
@@ -376,16 +1239,17 @@ class MainWindow(QMainWindow):
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
         self._excluded_folders.clear()
-        self.btn_preview.setEnabled(False)
-        self.btn_start.setEnabled(False)
-        self.btn_run_selected.setEnabled(False)
-        self.btn_remove_selected.setEnabled(False)
-        self.btn_health.setEnabled(False)
+        self._set_controls_running(True)
+        self.btn_stop.setEnabled(False)
         self.lbl_stats.setText("Đang quét và kiểm tra toàn bộ thư mục DU_LIEU... Vui lòng chờ...")
 
         def _worker():
             try:
-                mode_lbl = "3 dòng (có TK Bí thư + Web)" if cfg.use_secretary_account else "2 dòng (chỉ nhập liệu Desktop App, không mở Web)"
+                mode_lbl = (
+                    "3 dòng (có TK Bí thư + Web)"
+                    if cfg.use_secretary_account
+                    else "2 dòng (chỉ nhập liệu Desktop App, không mở Web)"
+                )
                 logger.info(f"Đang quét và kiểm tra toàn bộ thư mục con tại: {cfg.data_root_dir} [Chế độ: {mode_lbl}]")
                 valid_units, issues = validate_all_folders(
                     cfg.data_root_dir,
@@ -402,13 +1266,13 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_preview_done(self, valid_units: List[UnitInput], issues: list) -> None:
-        self.btn_preview.setEnabled(True)
-        self.btn_health.setEnabled(True)
+        self._set_controls_running(False)
         self._validated_units = valid_units
         self._preview_issues = issues
-        self._render_preview_table(valid_units, issues)
-        self.btn_run_selected.setEnabled(len(valid_units) > 0)
-        self.btn_remove_selected.setEnabled((len(valid_units) + len(issues)) > 0)
+        if self._current_mode != AppMode.ACCOUNT_SETUP:
+            self._configure_queue_table_headers()
+            self._render_preview_table(valid_units, issues)
+        self._update_queue_selection_buttons()
 
         if issues:
             assert self._report_manager is not None
@@ -441,7 +1305,18 @@ class MainWindow(QMainWindow):
 
         self.btn_start.setEnabled(len(valid_units) > 0)
         if valid_units:
-            self.bridge.log_signal.emit("INFO", f"Kiểm tra đầu vào ĐẠT 100%: {len(valid_units)} đơn vị hợp lệ sẵn sàng trong hàng đợi.")
+            self.bridge.log_signal.emit(
+                "INFO", f"Kiểm tra đầu vào ĐẠT 100%: {len(valid_units)} đơn vị hợp lệ sẵn sàng trong hàng đợi."
+            )
+
+    def _update_queue_selection_buttons(self) -> None:
+        has_valid = len(self._validated_units) > 0
+        has_any = (len(self._validated_units) + len(self._preview_issues)) > 0 or self.table.rowCount() > 0
+        self.btn_start.setEnabled((not self._is_busy) and has_valid)
+        self.btn_run_selected.setEnabled((not self._is_busy) and has_valid)
+        self.btn_remove_selected.setEnabled((not self._is_busy) and has_any)
+        self.btn_m3_run_sel.setEnabled((not self._is_busy) and has_valid)
+        self.btn_m3_remove.setEnabled((not self._is_busy) and has_any)
 
     def _render_preview_table(self, valid_units: List[UnitInput], issues: list) -> None:
         assert self._state_manager is not None
@@ -527,8 +1402,9 @@ class MainWindow(QMainWindow):
             self.table.setItem(row_idx, col, item)
 
     def _refresh_table_from_state(self) -> None:
-        if not self._state_manager:
+        if not self._state_manager or self._current_mode == AppMode.ACCOUNT_SETUP:
             return
+        self._configure_queue_table_headers()
         states = self._state_manager.all_states()
         self.table.setRowCount(len(states))
         completed_cnt = 0
@@ -577,7 +1453,7 @@ class MainWindow(QMainWindow):
         self._refresh_table_from_state()
 
     def _on_start_run(self) -> None:
-        if self._engine and self._engine.is_running:
+        if self._is_busy:
             return
         cfg = self._collect_config()
         self._init_managers()
@@ -614,7 +1490,6 @@ class MainWindow(QMainWindow):
         self._worker_thread.start()
 
     def _get_selected_row_keys(self) -> List[tuple]:
-        """Return ordered list of (row_idx, folder_name, unit_code) for selected rows on the table."""
         rows = sorted({idx.row() for idx in self.table.selectionModel().selectedRows()})
         result = []
         for r in rows:
@@ -626,7 +1501,7 @@ class MainWindow(QMainWindow):
         return result
 
     def _on_run_selected(self) -> None:
-        if self._engine and self._engine.is_running:
+        if self._is_busy:
             return
         selected = self._get_selected_row_keys()
         if not selected:
@@ -654,7 +1529,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Không có đơn vị hợp lệ",
-                "Các dòng bạn chọn đều đang lỗi đầu vào (hoặc chưa quét hàng đợi). Hãy bấm '1. Xem trước & Kiểm tra hàng đợi' trước.",
+                "Các dòng bạn chọn đều đang lỗi đầu vào (hoặc chưa quét hàng đợi). Hãy kiểm tra hàng đợi trước.",
             )
             return
 
@@ -662,8 +1537,6 @@ class MainWindow(QMainWindow):
         self._init_managers()
         assert self._report_manager and self._state_manager and self._queue_manager
 
-        # Let user choose: auto-resume from failed/pending step (default), reset from Step 1,
-        # OR start directly from any specific step (for units half-done manually by hand!).
         if cfg.use_secretary_account:
             start_modes = [
                 ("Tự động tiếp tục từ bước dở dang (Mặc định)", None),
@@ -709,7 +1582,6 @@ class MainWindow(QMainWindow):
                 self._state_manager.ensure_unit(u)
                 self._state_manager.set_start_step(u.unit_code, chosen_start_step)
         else:
-            # Auto-resume mode: if any selected unit was already COMPLETED, ask whether to re-run from Step 1
             already_done = [u for u in chosen if self._state_manager.is_completed(u.unit_code)]
             if already_done:
                 names = ", ".join(f"{u.folder_name} ({u.unit_code})" for u in already_done[:5])
@@ -733,7 +1605,7 @@ class MainWindow(QMainWindow):
 
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
         if skipped_invalid:
-            logger.warning(f"Bỏ qua {len(skipped_invalid)} dòng lỗi không hợp lệ trong lựa chọn: {', '.join(skipped_invalid)}")
+            logger.warning(f"Bỏ qua {len(skipped_invalid)} dòng lỗi không hợp lệ: {', '.join(skipped_invalid)}")
         step_note = f"từ {chosen_start_step.value}" if chosen_start_step else "tự động từ bước dở dang"
         logger.info(
             f"[Chạy riêng] Người dùng chọn chạy riêng {len(chosen)} đơn vị ({step_note}): "
@@ -760,16 +1632,13 @@ class MainWindow(QMainWindow):
         self._set_controls_running(True)
         self._worker_thread = threading.Thread(
             target=self._engine.run_all,
-            kwargs={
-                "prevalidated_units": chosen,
-                "auto_watch_new_folders": False,
-            },
+            kwargs={"prevalidated_units": chosen, "auto_watch_new_folders": False},
             daemon=True,
         )
         self._worker_thread.start()
 
     def _on_remove_selected(self) -> None:
-        if self._engine and self._engine.is_running:
+        if self._is_busy:
             return
         selected = self._get_selected_row_keys()
         if not selected:
@@ -822,10 +1691,7 @@ class MainWindow(QMainWindow):
         else:
             self._refresh_table_from_state()
 
-        has_valid = len(self._validated_units) > 0
-        self.btn_start.setEnabled(has_valid)
-        self.btn_run_selected.setEnabled(has_valid)
-        self.btn_remove_selected.setEnabled(self.table.rowCount() > 0)
+        self._update_queue_selection_buttons()
         self.bridge.log_signal.emit(
             "INFO",
             f"[Hàng đợi] Đã xóa {len(selected)} đơn vị khỏi hàng đợi chạy ({preview}). Thư mục gốc trong DU_LIEU vẫn được giữ nguyên.",
@@ -862,9 +1728,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Quét bổ sung", "Không có thư mục đơn vị mới nào trong DU_LIEU.")
 
     def _on_emergency_stop(self) -> None:
+        if self._account_engine and self._account_engine.is_running:
+            self._account_engine.request_stop()
         if self._engine and self._engine.is_running:
             self._engine.request_emergency_stop()
-            self.btn_stop.setEnabled(False)
+        self.btn_stop.setEnabled(False)
 
     def _on_worker_finished(self, success: bool, message: str) -> None:
         self._set_controls_running(False)
@@ -875,13 +1743,24 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Tool đã dừng", f"{message}\n\nKiểm tra nhật ký và thư mục BAO_CAO trước khi chạy tiếp.")
 
     def _set_controls_running(self, running: bool) -> None:
-        self.btn_preview.setEnabled(not running)
-        self.btn_start.setEnabled((not running) and len(self._validated_units) > 0)
-        self.btn_run_selected.setEnabled((not running) and len(self._validated_units) > 0)
-        self.btn_remove_selected.setEnabled((not running) and self.table.rowCount() > 0)
-        self.btn_health.setEnabled(not running)
-        self.btn_update.setEnabled(not running)
+        self._is_busy = running
+        en = not running
+        for b in self._mode_buttons.values():
+            b.setEnabled(en)
+        self.chk_use_secretary.setEnabled(en)
+        self.btn_m1_reload.setEnabled(en)
+        self.btn_m1_run.setEnabled(en)
+        self.btn_m1_resolve.setEnabled(en)
+        self.btn_m1_org.setEnabled(en)
+        self.btn_match_now.setEnabled(en)
+        self.btn_m3_preview.setEnabled(en)
+        self.btn_m3_run_full.setEnabled(en)
+        self.btn_preview.setEnabled(en)
+        self.btn_rescan.setEnabled(en)
+        self.btn_health.setEnabled(en)
+        self.btn_update.setEnabled(en)
         self.btn_stop.setEnabled(running)
+        self._update_queue_selection_buttons()
 
     def _on_health_check(self) -> None:
         cfg = self._collect_config()
@@ -889,9 +1768,9 @@ class MainWindow(QMainWindow):
         assert self._report_manager is not None
         logger = setup_logger(self._report_manager.log_file, gui_callback=self.bridge.log_signal.emit)
 
-        self.btn_health.setEnabled(False)
-        self.btn_preview.setEnabled(False)
-        self.lbl_stats.setText("Đang kiểm tra kết nối Web & Desktop App (không đơ giao diện)...")
+        self._set_controls_running(True)
+        self.btn_stop.setEnabled(False)
+        self.lbl_stats.setText("Đang kiểm tra kết nối Web & Desktop App...")
 
         def _worker():
             msgs = []
@@ -923,8 +1802,7 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_health_done(self, result_text: str) -> None:
-        self.btn_health.setEnabled(True)
-        self.btn_preview.setEnabled(True)
+        self._set_controls_running(False)
         self.lbl_stats.setText("Đã hoàn tất kiểm tra kết nối Web & Desktop App.")
         QMessageBox.information(self, "Kết quả kiểm tra kết nối", result_text)
 
@@ -933,8 +1811,11 @@ class MainWindow(QMainWindow):
         path.mkdir(parents=True, exist_ok=True)
         os.startfile(str(path))
 
+    # ------------------------------------------------------------------
+    # GitHub Releases Auto-Updater
+    # ------------------------------------------------------------------
     def _on_check_update(self) -> None:
-        if self._engine and self._engine.is_running:
+        if self._is_busy:
             return
         self.btn_update.setEnabled(False)
         self.lbl_stats.setText(f"Đang kiểm tra bản cập nhật mới từ GitHub (hiện tại: v{APP_VERSION})...")
@@ -1043,6 +1924,12 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event) -> None:
+        self._cdp_timer.stop()
+        if self._account_engine is not None:
+            try:
+                self._account_engine.request_stop()
+            except Exception:
+                pass
         if self._engine is not None:
             try:
                 self._engine.request_emergency_stop()

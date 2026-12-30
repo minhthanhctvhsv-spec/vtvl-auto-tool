@@ -13,6 +13,7 @@ release/
 # Local user data, reports, logs, screenshots, and machine-specific config (NEVER commit!)
 DU_LIEU/
 BAO_CAO/
+.chrome-debug-profile/
 config.json
 selectors_override.json
 *.log

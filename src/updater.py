@@ -23,6 +23,7 @@ PRESERVED_NAMES = {
     "BAO_CAO",
     "config.json",
     "selectors_override.json",
+    ".chrome-debug-profile",
     ".venv",
     ".git",
 }
@@ -239,7 +240,7 @@ def launch_self_update_and_exit_script(
         "  goto WAIT_LOOP\r\n"
         ")\r\n"
         ":DO_COPY\r\n"
-        f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /XD DU_LIEU BAO_CAO .venv .git /XF config.json selectors_override.json >nul\r\n'
+        f'robocopy "{payload_root}" "{app_dir}" /E /IS /IT /R:5 /W:1 /XD DU_LIEU BAO_CAO .chrome-debug-profile .venv .git /XF config.json selectors_override.json >nul\r\n'
         "if %ERRORLEVEL% GEQ 8 (\r\n"
         "  echo Cap nhat that bai! Vui long dong het cua so VTVL_Auto_Tool.exe va thu lai.\r\n"
         "  pause\r\n"

@@ -35,7 +35,15 @@ if TYPE_CHECKING:
     from pywinauto import Desktop
     from pywinauto.controls.uiawrapper import UIAWrapper
 
+from .account_excel_store import now_vn_timestamp
+from .account_models import (
+    AccountProcessStatus,
+    DesktopAuthScreen,
+    PasswordChangeAccount,
+    PasswordChangeResult,
+)
 from .constants import DELETE_FORM_ORDER, WorkflowStep
+from .logger_setup import SecretMaskingFilter, get_secret_masker
 from .models import (
     AutomationError,
     NetworkError,
@@ -43,6 +51,7 @@ from .models import (
     SessionExpiredError,
     UnitInput,
 )
+from .password_strategy import PasswordStrategy, is_non_credential_login_error
 from .validator import normalize_text, periods_match, unit_names_match
 
 GN_RECEIPT_REGEX = re.compile(r"\bGN-\d{4}-[A-Z0-9._-]+\b", re.IGNORECASE)
@@ -68,6 +77,19 @@ class _MOUSEINPUT(ctypes.Structure):
 
 class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.c_ulong), ("mi", _MOUSEINPUT)]
+
+
+def _clipboard_clear() -> None:
+    for _ in range(5):
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                return
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            time.sleep(0.05)
 
 
 def _clipboard_set_text(text: str) -> None:
@@ -589,9 +611,13 @@ class VTVLDesktopDriver:
                         cur_now = self._read_edit_value(ctrl) or ""
                         self._post_type_text_webview(win, value, cur_len=max(len(cur_now), 32))
                     else:
-                        _clipboard_set_text(value)
-                        self._send_keys("^v")
-                        time.sleep(0.45)
+                        try:
+                            _clipboard_set_text(value)
+                            self._send_keys("^v")
+                            time.sleep(0.45)
+                        finally:
+                            if is_password:
+                                _clipboard_clear()
                 except Exception:
                     pass
             else:
@@ -685,16 +711,51 @@ class VTVLDesktopDriver:
                 break
             time.sleep(0.4)
 
+    def _find_by_automation_id(
+        self,
+        auto_id: str,
+        control_type: str = "Edit",
+        visible_only: bool = True,
+    ) -> Optional[UIAWrapper]:
+        """Find a control by exact live-verified UIA AutomationId (e.g. vtvl-u, vtvl-p, vtvl-cur, vtvl-new, vtvl-re)."""
+        for el in self._query_type(control_type):
+            try:
+                if (getattr(el.element_info, "automation_id", "") or "") != auto_id:
+                    continue
+                if visible_only:
+                    if not el.is_visible():
+                        continue
+                    rect = el.rectangle()
+                    if rect.width() <= 0 or rect.height() <= 0:
+                        continue
+                return el
+            except Exception:
+                continue
+        return None
+
+    def _get_login_edits(self) -> Tuple[Optional[UIAWrapper], Optional[UIAWrapper]]:
+        """Return (username_edit, password_edit), preferring exact AutomationIds vtvl-u / vtvl-p."""
+        u_edit = self._find_by_automation_id("vtvl-u", "Edit")
+        p_edit = self._find_by_automation_id("vtvl-p", "Edit")
+        if u_edit is not None and p_edit is not None:
+            return u_edit, p_edit
+        edits = self._visible_edits()
+        if len(edits) >= 2:
+            return edits[-2], edits[-1]
+        return None, None
+
     def _is_on_login_screen(self) -> bool:
         links = self._query_type("Hyperlink")
         if any((l.window_text() or "").strip() == "Nhập 09 biểu" for l in links):
             return False
+        if self._find_by_automation_id("vtvl-cur", "Edit") is not None or self._find_by_automation_id("vtvl-new", "Edit") is not None:
+            return False
         txt_low = self._collect_texts().lower()
         if "đồng chí đã đăng xuất" in txt_low:
             return True
-        edits = self._visible_edits()
+        u_edit, p_edit = self._get_login_edits()
         btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=0.1)
-        return len(edits) >= 2 and btn is not None
+        return u_edit is not None and p_edit is not None and btn is not None
 
     def _handle_lock_screen_if_present(self) -> None:
         txt = self._collect_texts().lower()
@@ -912,18 +973,18 @@ class VTVLDesktopDriver:
 
             # Wait patiently for login form inputs to finish mounting cleanly
             time.sleep(1.0)
-            edits = self._visible_edits()
+            get_secret_masker().register_secret(unit.unit_creds.password)
+            u_edit, p_edit = self._get_login_edits()
             login_btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=8.0)
-            if len(edits) < 2 or login_btn is None:
+            if u_edit is None or p_edit is None or login_btn is None:
                 raise AutomationError("Không tìm thấy đầy đủ ô Tài khoản / Mật khẩu / nút Đăng nhập trên Desktop App.", step=step)
 
             # Fill BOTH fields and double-check BOTH simultaneously (in case filling one affected the other)
             for fill_round in range(3):
-                edits = self._visible_edits()
-                if len(edits) < 2:
+                u_edit, p_edit = self._get_login_edits()
+                if u_edit is None or p_edit is None:
                     time.sleep(0.4)
                     continue
-                u_edit, p_edit = edits[-2], edits[-1]
                 self._paste_into_edit(u_edit, unit.unit_creds.username, is_password=False)
                 self._paste_into_edit(p_edit, unit.unit_creds.password, is_password=True)
 
@@ -936,9 +997,9 @@ class VTVLDesktopDriver:
                 time.sleep(0.35)
 
             # Final strict guard: NEVER click 'Đăng nhập' unless BOTH TK and MK are 100% verified!
-            edits = self._visible_edits()
-            u_val = self._read_edit_value(edits[-2]) if len(edits) >= 2 else ""
-            p_val = self._read_edit_value(edits[-1]) if len(edits) >= 2 else ""
+            u_edit, p_edit = self._get_login_edits()
+            u_val = self._read_edit_value(u_edit) if u_edit is not None else ""
+            p_val = self._read_edit_value(p_edit) if p_edit is not None else ""
             if not self._edit_matches(u_val, unit.unit_creds.username, False) or not self._edit_matches(
                 p_val, unit.unit_creds.password, True
             ):
@@ -1922,3 +1983,515 @@ class VTVLDesktopDriver:
             "uia_controls_count": len(btns) + len(links),
             "is_login_screen": self._is_on_login_screen(),
         }
+
+    # ------------------------------------------------------------------
+    # MODE 1 / PHASE 2B: Change kekhai (Data-Entry) password on Desktop App
+    # Uses live-verified AutomationIds (vtvl-u, vtvl-p, vtvl-cur, vtvl-new, vtvl-re)
+    # and ALWAYS logs out immediately after password change succeeds!
+    # ------------------------------------------------------------------
+    _INITIAL_FCP_PROMPTS = (
+        "đồng chí cần đặt mật khẩu mới trước khi bắt đầu",
+        "đặt mật khẩu mới trước khi bắt đầu",
+    )
+    _ALERT_CLASS_TOKENS = (
+        "ant-alert-error",
+        "ant-alert-warning",
+        "ant-alert",
+        "ant-message-error",
+        "ant-form-item-explain-error",
+    )
+
+    def _detect_auth_screen(self) -> DesktopAuthScreen:
+        """Classify Desktop App screen cleanly during password-change automation."""
+        self.ensure_app_connected()
+        # 1. Force-change-password overlay (highest priority)
+        if (
+            self._find_by_automation_id("vtvl-cur", "Edit") is not None
+            or self._find_by_automation_id("vtvl-new", "Edit") is not None
+            or self._find_by_automation_id("vtvl-re", "Edit") is not None
+        ):
+            return DesktopAuthScreen.FORCE_CHANGE_PASSWORD
+
+        # 2. Login form inputs (vtvl-u / vtvl-p)
+        u_edit, p_edit = self._get_login_edits()
+        if u_edit is not None and p_edit is not None:
+            return DesktopAuthScreen.LOGIN
+
+        # 3. Dashboard (account chip, sidebar, or 'Vào làm việc')
+        if (
+            self._find_by_type("Button", ["Tài khoản"], exact=True, timeout_sec=0.1) is not None
+            or self._find_by_type("Hyperlink", ["Nhập 09 biểu"], exact=True, timeout_sec=0.1) is not None
+            or self._find_by_type("Button", ["Vào làm việc"], exact=True, timeout_sec=0.1) is not None
+        ):
+            return DesktopAuthScreen.DASHBOARD
+
+        # 4. Locked screen or logged-out splash
+        txt_low = self._collect_texts().lower()
+        if "màn khóa" in txt_low or "mở khóa" in txt_low:
+            return DesktopAuthScreen.LOCKED
+        if "đã đăng xuất" in txt_low or self._find_by_type("Button", ["Đăng nhập lại"], exact=True, timeout_sec=0.1) is not None:
+            return DesktopAuthScreen.LOGIN
+        return DesktopAuthScreen.UNKNOWN
+
+    def _read_auth_alert_text(self, ignore_initial_prompt: bool = False) -> str:
+        """Read visible Ant Design error/alert messages inside the Desktop WebView2 document."""
+        messages: List[str] = []
+        try:
+            doc = self._get_doc(timeout_sec=2.0)
+            for ct in ("Group", "Text"):
+                for el in doc.descendants(control_type=ct):
+                    try:
+                        cls = (getattr(el.element_info, "class_name", "") or "").casefold()
+                        if not any(tok in cls for tok in self._ALERT_CLASS_TOKENS):
+                            continue
+                        if not el.is_visible():
+                            continue
+                        rect = el.rectangle()
+                        if rect.width() <= 0 or rect.height() <= 0:
+                            continue
+                        raw = (el.window_text() or "").strip()
+                        if not raw:
+                            parts = []
+                            for t in el.descendants(control_type="Text"):
+                                tv = (t.window_text() or "").strip()
+                                if tv and tv not in parts:
+                                    parts.append(tv)
+                            raw = " ".join(parts).strip()
+                        if not raw:
+                            continue
+                        norm = normalize_text(raw).casefold().rstrip(".!?")
+                        if ignore_initial_prompt and any(p in norm for p in self._INITIAL_FCP_PROMPTS):
+                            continue
+                        if raw not in messages:
+                            messages.append(raw)
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        if messages:
+            return " | ".join(messages)
+
+        # Fallback keyword scan on visible text nodes (for login / server error banners)
+        txt = self._collect_texts()
+        for line in txt.splitlines():
+            low = normalize_text(line).casefold().rstrip(".!?")
+            if not low:
+                continue
+            if ignore_initial_prompt and any(p in low for p in self._INITIAL_FCP_PROMPTS):
+                continue
+            if any(
+                kw in low
+                for kw in (
+                    "trùng 5 mật khẩu",
+                    "5 mật khẩu gần nhất",
+                    "mật khẩu hiện tại không đúng",
+                    "mật khẩu cũ không đúng",
+                    "sai mật khẩu",
+                    "không đúng",
+                    "tạm khóa",
+                    "khóa tạm",
+                    "bị khóa",
+                    "không tồn tại",
+                    "mất kết nối",
+                    "network error",
+                    "failed to fetch",
+                )
+            ):
+                return line.strip()
+        return ""
+
+    def _restart_app_to_login(self) -> bool:
+        """Restart vtvl-desktop.exe cleanly when stuck on Force-Change-Password or Locked (no Cancel/Logout button)."""
+        exe_name = Path(self.config.desktop_exe_path).name
+        self.logger.info("[Đổi MK App] Khởi động lại %s để về màn Đăng nhập sạch...", exe_name)
+        try:
+            subprocess.run(
+                ["taskkill", "/IM", exe_name, "/T", "/F"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except Exception as exc:
+            self.logger.warning("[Đổi MK App] Lỗi đóng tiến trình cũ: %s", exc)
+        self._win = None
+        self._current_user = None
+        self._current_password = None
+        time.sleep(1.2)
+
+        try:
+            self.ensure_app_connected()
+        except Exception as exc:
+            self.logger.error("[Đổi MK App] Không khởi động lại được Desktop App: %s", exc)
+            return False
+
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            sc = self._detect_auth_screen()
+            if sc == DesktopAuthScreen.LOGIN:
+                self._click_relogin_splash_if_needed()
+                u_e, p_e = self._get_login_edits()
+                if u_e is not None and p_e is not None:
+                    return True
+            elif sc == DesktopAuthScreen.DASHBOARD:
+                try:
+                    self._logout_in_app()
+                    self._click_relogin_splash_if_needed()
+                    return True
+                except Exception:
+                    pass
+            time.sleep(0.5)
+        return False
+
+    def _click_relogin_splash_if_needed(self) -> None:
+        if self._find_by_automation_id("vtvl-cur", "Edit") is not None:
+            return
+        cur_txt = self._collect_texts().lower()
+        has_banner = "đã đăng xuất" in cur_txt
+        has_login_btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=0.3) is not None
+        if has_banner or not has_login_btn:
+            relogin = self._find_by_type("Button", ["Đăng nhập lại"], exact=True, timeout_sec=1.0)
+            if relogin is not None:
+                self._click(relogin)
+                time.sleep(1.5)
+                if "đã đăng xuất" in self._collect_texts().lower():
+                    self._click_physical_ctrl(relogin, focus_main=True)
+                    time.sleep(1.5)
+
+    def _safe_logout_after_auth(self, username: str) -> None:
+        """Immediately logout right after Desktop App enters Dashboard following login / password change."""
+        try:
+            self._logout_in_app()
+            self._click_relogin_splash_if_needed()
+            self.logger.info("[Đổi MK App] Đã đăng xuất sạch sau khi hoàn tất '%s'.", username)
+        except Exception as exc:
+            self.logger.warning("[Đổi MK App] Đăng xuất sau '%s' gặp trở ngại (%s) -> khởi động lại app sạch.", username, exc)
+            self._restart_app_to_login()
+
+    def _ensure_clean_login_for_pwd_change(self) -> None:
+        self.ensure_app_connected()
+        sc = self._detect_auth_screen()
+        if sc == DesktopAuthScreen.DASHBOARD:
+            self._safe_logout_after_auth("phiên trước")
+            sc = self._detect_auth_screen()
+        elif sc == DesktopAuthScreen.LOGIN:
+            self._click_relogin_splash_if_needed()
+        if sc in (DesktopAuthScreen.FORCE_CHANGE_PASSWORD, DesktopAuthScreen.LOCKED, DesktopAuthScreen.UNKNOWN):
+            self._restart_app_to_login()
+        u_e, p_e = self._get_login_edits()
+        if u_e is None or p_e is None:
+            self._restart_app_to_login()
+            u_e, p_e = self._get_login_edits()
+        if u_e is None or p_e is None:
+            raise RuntimeError("Không thể đưa Desktop App về màn hình Đăng nhập (thiếu vtvl-u / vtvl-p).")
+
+    def _submit_desktop_login_once(self, username: str, password: str) -> Tuple[DesktopAuthScreen, str]:
+        self._ensure_clean_login_for_pwd_change()
+        login_btn = self._find_by_type("Button", ["Đăng nhập"], exact=True, timeout_sec=6.0)
+        if login_btn is None:
+            raise RuntimeError("Không tìm thấy nút 'Đăng nhập' trên Desktop App.")
+
+        prev_alert = self._read_auth_alert_text(ignore_initial_prompt=False)
+        for _ in range(3):
+            u_edit, p_edit = self._get_login_edits()
+            if u_edit is None or p_edit is None:
+                time.sleep(0.4)
+                continue
+            self._paste_into_edit(u_edit, username, is_password=False)
+            self._paste_into_edit(p_edit, password, is_password=True)
+            if self._edit_matches(self._read_edit_value(u_edit), username, False) and self._edit_matches(
+                self._read_edit_value(p_edit), password, True
+            ):
+                break
+            time.sleep(0.3)
+
+        u_edit, p_edit = self._get_login_edits()
+        if (
+            u_edit is None
+            or p_edit is None
+            or not self._edit_matches(self._read_edit_value(u_edit), username, False)
+            or not self._edit_matches(self._read_edit_value(p_edit), password, True)
+        ):
+            return DesktopAuthScreen.LOGIN, "Không điền đủ TK/MK vào ô đăng nhập Desktop App."
+
+        self._click(login_btn)
+        start = time.monotonic()
+        deadline = start + max(25.0, float(self.config.action_timeout_sec))
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            sc = self._detect_auth_screen()
+            if sc in (DesktopAuthScreen.FORCE_CHANGE_PASSWORD, DesktopAuthScreen.DASHBOARD):
+                return sc, ""
+            cur_alert = self._read_auth_alert_text(ignore_initial_prompt=False)
+            elapsed = time.monotonic() - start
+            if cur_alert and (cur_alert != prev_alert or elapsed >= 2.5):
+                return DesktopAuthScreen.LOGIN, cur_alert
+
+        return DesktopAuthScreen.LOGIN, "Timeout chờ phản hồi đăng nhập Desktop App."
+
+    def _submit_desktop_new_password_once(self, current_password: str, new_password: str) -> Tuple[bool, DesktopAuthScreen, str]:
+        if self._detect_auth_screen() != DesktopAuthScreen.FORCE_CHANGE_PASSWORD:
+            return False, self._detect_auth_screen(), "Desktop App không ở màn Bắt buộc đổi mật khẩu."
+
+        cur_input = self._find_by_automation_id("vtvl-cur", "Edit")
+        new_input = self._find_by_automation_id("vtvl-new", "Edit")
+        re_input = self._find_by_automation_id("vtvl-re", "Edit")
+        save_btn = self._find_by_type("Button", ["Lưu mật khẩu mới"], exact=True, timeout_sec=6.0)
+        if not all((cur_input, new_input, re_input, save_btn)):
+            return False, DesktopAuthScreen.FORCE_CHANGE_PASSWORD, "Không tìm đủ ô vtvl-cur / vtvl-new / vtvl-re / nút Lưu mật khẩu mới."
+
+        prev_alert = self._read_auth_alert_text(ignore_initial_prompt=True)
+        self._paste_into_edit(cur_input, current_password, is_password=True)
+        self._paste_into_edit(new_input, new_password, is_password=True)
+        self._paste_into_edit(re_input, new_password, is_password=True)
+
+        # Wait up to 6s for 'Lưu mật khẩu mới' to become enabled
+        en_deadline = time.monotonic() + 6.0
+        while not save_btn.is_enabled() and time.monotonic() < en_deadline:
+            time.sleep(0.25)
+        if not save_btn.is_enabled():
+            err_now = self._read_auth_alert_text(ignore_initial_prompt=True)
+            return False, DesktopAuthScreen.FORCE_CHANGE_PASSWORD, err_now or "Nút 'Lưu mật khẩu mới' vẫn bị khóa (MK chưa đạt quy tắc)."
+
+        self._click(save_btn)
+        start = time.monotonic()
+        deadline = start + max(25.0, float(self.config.action_timeout_sec))
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            sc = self._detect_auth_screen()
+            if sc == DesktopAuthScreen.DASHBOARD:
+                return True, DesktopAuthScreen.DASHBOARD, ""
+            cur_alert = self._read_auth_alert_text(ignore_initial_prompt=True)
+            elapsed = time.monotonic() - start
+            if cur_alert and (cur_alert != prev_alert or elapsed >= 2.5):
+                return False, DesktopAuthScreen.FORCE_CHANGE_PASSWORD, cur_alert
+
+        return False, self._detect_auth_screen(), "Timeout chờ phản hồi sau khi bấm 'Lưu mật khẩu mới'."
+
+    def change_kekhai_password_flow(
+        self,
+        account: PasswordChangeAccount,
+        strategy: PasswordStrategy,
+        masker: Optional[SecretMaskingFilter] = None,
+        dry_run: bool = False,
+    ) -> PasswordChangeResult:
+        """Complete state machine for changing ONE kekhai account's password on Desktop App.
+
+        - Logs in (current -> optional fallback target on credential error only).
+        - If Dashboard reached directly (no force change) -> logs out immediately, returns SKIPPED_NO_FORCE_CHANGE.
+        - If Force-Change-Password reached -> tries suffixes ['', '!', '&', '$', '#'] ONLY on 5-password reuse error.
+        - Immediately logs out upon reaching Dashboard after saving new password (just like live VTVL Desktop App behavior!).
+        """
+        sec = masker or get_secret_masker()
+        sec.register_secrets([account.current_password, account.target_new_password])
+        try:
+            candidates = strategy.generate_candidates(account.target_new_password)
+        except ValueError as exc:
+            return PasswordChangeResult(
+                row_index=account.row_index,
+                row_indices=list(account.row_indices),
+                sheet_name=account.sheet_name,
+                username=account.username,
+                account_type="kekhai",
+                status=AccountProcessStatus.CHANGE_FAILED,
+                error_note=str(exc),
+                timestamp=now_vn_timestamp(),
+            )
+        sec.register_secrets(candidates)
+
+        if not account.current_password:
+            return PasswordChangeResult(
+                row_index=account.row_index,
+                row_indices=list(account.row_indices),
+                sheet_name=account.sheet_name,
+                username=account.username,
+                account_type="kekhai",
+                status=AccountProcessStatus.LOGIN_FAILED,
+                error_note="Thiếu MK đơn vị hiện tại (chưa lấy MK tạm hoặc cột trống).",
+                timestamp=now_vn_timestamp(),
+            )
+
+        if dry_run:
+            return PasswordChangeResult(
+                row_index=account.row_index,
+                row_indices=list(account.row_indices),
+                sheet_name=account.sheet_name,
+                username=account.username,
+                account_type="kekhai",
+                status=AccountProcessStatus.DRY_RUN,
+                error_note="[DRY-RUN] Sẽ đổi MK nhập liệu trên Desktop App.",
+                timestamp=now_vn_timestamp(),
+            )
+
+        login_attempts: List[Tuple[str, str]] = []
+        seen_pwds: set[str] = set()
+        for pwd, kind in ((account.current_password, "current"), (account.target_new_password, "target")):
+            if pwd and pwd not in seen_pwds:
+                seen_pwds.add(pwd)
+                login_attempts.append((pwd, kind))
+
+        active_pwd = ""
+        logged_kind = ""
+        login_tries = 0
+        for idx, (pwd, kind) in enumerate(login_attempts, start=1):
+            login_tries = idx
+            try:
+                sc, err = self._submit_desktop_login_once(account.username, pwd)
+            except Exception as exc:
+                self._restart_app_to_login()
+                return PasswordChangeResult(
+                    row_index=account.row_index,
+                    row_indices=list(account.row_indices),
+                    sheet_name=account.sheet_name,
+                    username=account.username,
+                    account_type="kekhai",
+                    status=AccountProcessStatus.ERROR,
+                    error_note=sec.mask_text(f"Lỗi ngoại lệ khi đăng nhập App: {exc}"),
+                    timestamp=now_vn_timestamp(),
+                    attempts=login_tries,
+                )
+
+            if sc == DesktopAuthScreen.DASHBOARD:
+                # App logged straight into Dashboard -> logout immediately for next account!
+                self._safe_logout_after_auth(account.username)
+                note = (
+                    "Đăng nhập App bằng MK đơn vị thành công (không bắt đổi MK)."
+                    if kind == "current"
+                    else "MK tạm sai; đăng nhập App thành công bằng MK mới (không bắt đổi MK)."
+                )
+                return PasswordChangeResult(
+                    row_index=account.row_index,
+                    row_indices=list(account.row_indices),
+                    sheet_name=account.sheet_name,
+                    username=account.username,
+                    account_type="kekhai",
+                    status=AccountProcessStatus.SKIPPED_NO_FORCE_CHANGE,
+                    applied_password=pwd,
+                    error_note=note,
+                    timestamp=now_vn_timestamp(),
+                    attempts=login_tries,
+                )
+
+            if sc == DesktopAuthScreen.FORCE_CHANGE_PASSWORD:
+                active_pwd = pwd
+                logged_kind = kind
+                break
+
+            last_err = err or "Sai tên đăng nhập hoặc mật khẩu trên Desktop App."
+            if is_non_credential_login_error(last_err):
+                return PasswordChangeResult(
+                    row_index=account.row_index,
+                    row_indices=list(account.row_indices),
+                    sheet_name=account.sheet_name,
+                    username=account.username,
+                    account_type="kekhai",
+                    status=AccountProcessStatus.LOGIN_FAILED,
+                    error_note=sec.mask_text(last_err),
+                    timestamp=now_vn_timestamp(),
+                    attempts=login_tries,
+                )
+
+            if idx < len(login_attempts):
+                self.logger.info("[%s] Đăng nhập App bằng MK tạm thất bại -> thử fallback bằng MK mục tiêu.", account.username)
+                continue
+
+            return PasswordChangeResult(
+                row_index=account.row_index,
+                row_indices=list(account.row_indices),
+                sheet_name=account.sheet_name,
+                username=account.username,
+                account_type="kekhai",
+                status=AccountProcessStatus.LOGIN_FAILED,
+                error_note=sec.mask_text(last_err),
+                timestamp=now_vn_timestamp(),
+                attempts=login_tries,
+            )
+
+        change_candidates: List[Tuple[str, str]] = []
+        for i, cand in enumerate(candidates):
+            if cand == active_pwd:
+                continue
+            sfx = strategy.suffixes[i] if i < len(strategy.suffixes) else ""
+            change_candidates.append((sfx, cand))
+
+        if not change_candidates:
+            self._restart_app_to_login()
+            return PasswordChangeResult(
+                row_index=account.row_index,
+                row_indices=list(account.row_indices),
+                sheet_name=account.sheet_name,
+                username=account.username,
+                account_type="kekhai",
+                status=AccountProcessStatus.CHANGE_FAILED,
+                error_note="Không còn ứng viên mật khẩu mới khác mật khẩu hiện tại.",
+                timestamp=now_vn_timestamp(),
+            )
+
+        attempts = 0
+        last_err = ""
+        exhausted = False
+        for idx, (sfx, cand) in enumerate(change_candidates, start=1):
+            attempts = idx
+            self.logger.info("[Đổi MK App][%s] Thử lưu MK mới lần %d/%d (hậu tố=%r)...", account.username, idx, len(change_candidates), sfx)
+            try:
+                ok, sc_after, err = self._submit_desktop_new_password_once(active_pwd, cand)
+            except Exception as exc:
+                self._restart_app_to_login()
+                return PasswordChangeResult(
+                    row_index=account.row_index,
+                    row_indices=list(account.row_indices),
+                    sheet_name=account.sheet_name,
+                    username=account.username,
+                    account_type="kekhai",
+                    status=AccountProcessStatus.ERROR,
+                    error_note=sec.mask_text(f"Lỗi ngoại lệ khi lưu MK mới trên App: {exc}"),
+                    timestamp=now_vn_timestamp(),
+                    attempts=attempts,
+                )
+
+            if ok and sc_after == DesktopAuthScreen.DASHBOARD:
+                # App auto-logged into Dashboard right after password change -> logout immediately!
+                self._safe_logout_after_auth(account.username)
+                note = (
+                    f"Đổi MK đơn vị trên App thành công (hậu tố {sfx!r})."
+                    if sfx or logged_kind != "current"
+                    else "Đổi MK đơn vị trên App thành công."
+                )
+                return PasswordChangeResult(
+                    row_index=account.row_index,
+                    row_indices=list(account.row_indices),
+                    sheet_name=account.sheet_name,
+                    username=account.username,
+                    account_type="kekhai",
+                    status=AccountProcessStatus.SUCCESS,
+                    applied_password=cand,
+                    error_note=note,
+                    timestamp=now_vn_timestamp(),
+                    attempts=attempts,
+                )
+
+            last_err = err or "Không rõ lỗi khi lưu mật khẩu mới trên Desktop App."
+            if strategy.should_retry_next_suffix(last_err):
+                if idx < len(change_candidates):
+                    self.logger.info("[Đổi MK App][%s] Trùng 5 MK gần nhất -> thử hậu tố tiếp theo.", account.username)
+                    continue
+                exhausted = True
+                break
+            self.logger.warning("[Đổi MK App][%s] Lỗi không thuộc diện retry hậu tố -> dừng: %s", account.username, last_err)
+            break
+
+        # Stuck on Force-Change-Password (no Cancel/Logout button) -> restart cleanly to Login!
+        self._restart_app_to_login()
+        return PasswordChangeResult(
+            row_index=account.row_index,
+            row_indices=list(account.row_indices),
+            sheet_name=account.sheet_name,
+            username=account.username,
+            account_type="kekhai",
+            status=AccountProcessStatus.PASSWORD_EXHAUSTED if exhausted else AccountProcessStatus.CHANGE_FAILED,
+            error_note=sec.mask_text(
+                f"Đã thử hết {attempts} hậu tố mật khẩu nhưng đều trùng 5 MK gần nhất: {last_err}" if exhausted else last_err
+            ),
+            timestamp=now_vn_timestamp(),
+            attempts=attempts,
+        )

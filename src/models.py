@@ -3,6 +3,8 @@ from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional, Any
 
 from .constants import (
+    AppMode,
+    DEFAULT_ADMIN_CDP_URL,
     DEFAULT_CDP_PORT,
     DEFAULT_DESKTOP_EXE,
     DEFAULT_EXPLANATION_TEXT,
@@ -109,6 +111,16 @@ class RunConfig:
     use_installed_chrome: bool = True
     continue_on_unit_error: bool = True
     use_secretary_account: bool = True
+    # v2.0.0 unified 3-mode + local Excel account setup settings
+    app_mode: str = AppMode.DATA_ENTRY.value
+    account_excel_path: str = ""
+    account_sheet_name: str = ""
+    excel_source_dir: str = ""
+    filter_ward: str = ""
+    retry_failed_accounts: bool = False
+    dry_run_accounts: bool = False
+    must_change_reset: bool = False
+    admin_cdp_url: str = DEFAULT_ADMIN_CDP_URL
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

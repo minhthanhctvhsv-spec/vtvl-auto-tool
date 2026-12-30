@@ -33,10 +33,16 @@ def normalize_text(value: str) -> str:
     return text
 
 
-_TONE_PLACEMENT_MAP = (
-    ("oá", "óa"), ("oà", "òa"), ("oả", "ỏa"), ("oã", "õa"), ("oạ", "ọa"),
-    ("uý", "úy"), ("uỳ", "ùy"), ("uỷ", "ủy"), ("uỹ", "ũy"), ("uỵ", "ụy"),
-    ("oé", "óe"), ("oè", "òe"), ("oẻ", "ỏe"), ("oẽ", "õe"), ("oẹ", "ọe"),
+_TONE_PLACEMENT_RULES = (
+    (re.compile(r"oá(?!\w)"), "óa"), (re.compile(r"oà(?!\w)"), "òa"),
+    (re.compile(r"oả(?!\w)"), "ỏa"), (re.compile(r"oã(?!\w)"), "õa"),
+    (re.compile(r"oạ(?!\w)"), "ọa"),
+    (re.compile(r"uý(?!\w)"), "úy"), (re.compile(r"uỳ(?!\w)"), "ùy"),
+    (re.compile(r"uỷ(?!\w)"), "ủy"), (re.compile(r"uỹ(?!\w)"), "ũy"),
+    (re.compile(r"uỵ(?!\w)"), "ụy"),
+    (re.compile(r"oé(?!\w)"), "óe"), (re.compile(r"oè(?!\w)"), "òe"),
+    (re.compile(r"oẻ(?!\w)"), "ỏe"), (re.compile(r"oẽ(?!\w)"), "õe"),
+    (re.compile(r"oẹ(?!\w)"), "ọe"),
 )
 
 _UNIT_ABBREV_RULES = (
@@ -66,10 +72,12 @@ def strip_vietnamese_accents(value: str) -> str:
 
 
 def normalize_vn_tone_and_abbrevs(value: str) -> str:
-    """Normalize old/new Vietnamese tone placement (hoá->hóa) and common unit abbreviations (MN, THCS, TYT...)."""
+    """Normalize old/new Vietnamese tone placement on open syllables only (never 'hoàng'->'hòang')
+    and common unit abbreviations (MN, THCS, TYT...).
+    """
     text = normalize_text(value).casefold()
-    for old_seq, new_seq in _TONE_PLACEMENT_MAP:
-        text = text.replace(old_seq, new_seq)
+    for pat, repl in _TONE_PLACEMENT_RULES:
+        text = pat.sub(repl, text)
     for pattern, repl in _UNIT_ABBREV_RULES:
         text = pattern.sub(repl, text)
     return text

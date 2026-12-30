@@ -5,9 +5,25 @@ from enum import Enum
 from pathlib import Path
 
 APP_TITLE = "VTVL Auto Tool — Tự động hóa xử lý hồ sơ kê khai VTVL"
-APP_VERSION = "1.1.1"
+APP_VERSION = "2.0.0"
 GITHUB_REPO = "minhthanhctvhsv-spec/vtvl-auto-tool"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+DEFAULT_ADMIN_USERS_URL = "https://kekhaivtvl.dcs.vn/nguoi-dung"
+DEFAULT_ADMIN_ORG_TREE_URL = "https://kekhaivtvl.dcs.vn/to-chuc"
+DEFAULT_ADMIN_CDP_URL = "http://127.0.0.1:9222"
+
+
+class AppMode(str, Enum):
+    ACCOUNT_SETUP = "ACCOUNT_SETUP"  # 1. Lấy & đổi TK/MK
+    DATA_ENTRY = "DATA_ENTRY"        # 2. Nhập liệu
+    FULL_PIPELINE = "FULL_PIPELINE"  # 3. Toàn trình
+
+
+APP_MODE_LABELS = {
+    AppMode.ACCOUNT_SETUP: "1. Lấy & đổi TK/MK",
+    AppMode.DATA_ENTRY: "2. Nhập liệu",
+    AppMode.FULL_PIPELINE: "3. Toàn trình",
+}
 
 
 def get_app_base_dir() -> Path:

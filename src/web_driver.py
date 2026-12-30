@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, sync_playwright
 
 from .constants import PACKAGING_GROUP_LABELS, PackagingGroup, WorkflowStep
+from .logger_setup import get_secret_masker
 from .models import (
     AutomationError,
     Credentials,
@@ -176,6 +177,7 @@ class VTVLWebDriver:
             time.sleep(0.25)
 
     def ensure_logged_in(self, creds: Credentials, force_relogin: bool = False) -> None:
+        get_secret_masker().register_secret(creds.password)
         self.start()
         if not force_relogin and self._current_user == creds.username:
             try:
