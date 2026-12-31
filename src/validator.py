@@ -162,6 +162,29 @@ _INTERNAL_SUBUNIT_OR_GENERIC_REGEX = re.compile(
 )
 
 
+_MTTQ_MEMBER_ORG_REGEX = re.compile(
+    r"^(?:"
+    r"(?:cơ\s+quan\s+)?(?:ủy\s+ban\s+|uỷ\s+ban\s+|ub)?(?:mặt\s+trận\s+tổ\s+quốc|mttq)"
+    r"|đoàn\s+tncs(?:\s+hồ\s+chí\s+minh)?"
+    r"|hội\s+(?:lhpn|liên\s+hiệp\s+phụ\s+nữ|nông\s+dân|cựu\s+chiến\s+binh|ccb|chữ\s+thập\s+đỏ|"
+    r"liên\s+hiệp\s+thanh\s+niên|lhtn|đồng\s+đội|nct|người\s+cao\s+tuổi|xã|phường)\b"
+    r"|công\s+đoàn\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_mttq_member_org_label(value: str) -> bool:
+    """Return True iff `value` is Mặt trận Tổ quốc itself or an official commune-level MTTQ
+    constituent socio-political organization (Đoàn TNCS, Hội LHPN, Hội Nông dân, Hội CCB,
+    Công đoàn, Hội Chữ thập đỏ, Hội LHTN, Hội đồng Đội, Hội NCT, Hội xã/phường).
+    """
+    norm = normalize_vn_tone_and_abbrevs(value)
+    if not norm:
+        return True
+    return _MTTQ_MEMBER_ORG_REGEX.match(norm) is not None
+
+
 def is_generic_or_internal_subunit_name(value: str) -> bool:
     """Return True iff `value` is a generic template name ('HĐND cấp xã (các xã, phường TP Hà Nội)')
     or an internal department/board without a specific locality ('Ban Kinh tế - Ngân sách', 'Văn phòng HĐND-UBND xã').
@@ -174,7 +197,16 @@ def is_generic_or_internal_subunit_name(value: str) -> bool:
     norm = re.sub(r"\s+", " ", norm).strip()
     if not norm:
         return True
-    return _INTERNAL_SUBUNIT_OR_GENERIC_REGEX.match(norm) is not None
+    if _INTERNAL_SUBUNIT_OR_GENERIC_REGEX.match(norm) is not None:
+        return True
+    # Generic MTTQ agency header without any specific commune/ward locality
+    if re.match(
+        r"^(?:cơ\s+quan\s+)?(?:ủy\s+ban\s+)?mặt\s+trận\s+tổ\s+quốc(?:\s+việt\s+nam)?(?:\s+cấp\s+(?:xã|phường|thị\s+trấn))?$",
+        norm,
+        re.IGNORECASE,
+    ):
+        return True
+    return False
 
 
 def strip_vietnamese_accents(value: str) -> str:
@@ -463,9 +495,52 @@ def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
             # Separate concrete agency names from internal sub-boards / generic city-wide template names
             # (e.g., 'Ban Kinh tế - Ngân sách', 'Ban Văn hóa - Xã hội', 'HĐND cấp xã (các xã, phường TP Hà Nội)').
             unique_raw = list(dict.fromkeys(unit_names_found))
+            is_mttq_workbook = (
+                "MT-" in xlsx_path.stem.upper()
+                or "mat_tran" in strip_vietnamese_accents(xlsx_path.stem).lower()
+                or any("mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n) for n in unique_raw)
+            )
             concrete_names = [n for n in unique_raw if not is_generic_or_internal_subunit_name(n)]
 
-            if not concrete_names:
+            if is_mttq_workbook and concrete_names:
+                # For MTTQ workbooks: constituent mass organizations (Đoàn TNCS, Hội LHPN, Hội Nông dân,
+                # Hội CCB, Công đoàn, Hội Chữ thập đỏ, Hội NCT...) belong under the SAME commune's MTTQ!
+                # Safety guard: NEVER allow two DIFFERENT explicit localities to mix in one workbook!
+                non_member = [n for n in concrete_names if not is_mttq_member_org_label(n)]
+                if not non_member:
+                    explicit_locs = []
+                    for n in concrete_names:
+                        for loc in extract_explicit_localities(n):
+                            if loc not in explicit_locs:
+                                explicit_locs.append(loc)
+                    if len(explicit_locs) > 1:
+                        raise ValueError(
+                            f"Sheet '1. A1_NhiemVu' cột C trộn lẫn nhiều xã/phường khác nhau: {', '.join(explicit_locs[:3])}"
+                        )
+                    # Prefer explicit MTTQ umbrella name if present, else clean filename locality name
+                    mttq_umbrella = [
+                        n for n in concrete_names
+                        if "mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n)
+                    ]
+                    if mttq_umbrella and fallback_name:
+                        fn_match = [n for n in mttq_umbrella if unit_names_match(n, fallback_name)]
+                        primary_unit_name = (
+                            max(fn_match, key=lambda s: len(s)) if fn_match else mttq_umbrella[0]
+                        )
+                    elif mttq_umbrella:
+                        primary_unit_name = max(mttq_umbrella, key=lambda s: len(s))
+                    else:
+                        primary_unit_name = fallback_name or concrete_names[0]
+                else:
+                    # Contains non-MTTQ names -> run standard strict mismatch check
+                    anchor = min(concrete_names, key=lambda s: len(_canonical_ascii_tokens(s)))
+                    mismatched = [n for n in concrete_names if not unit_names_match(anchor, n)]
+                    if mismatched:
+                        raise ValueError(
+                            f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(concrete_names[:3])}"
+                        )
+                    primary_unit_name = anchor
+            elif not concrete_names:
                 # All column-C cells used generic template / internal sub-unit labels -> prefer exact
                 # locality unit name extracted from the filename (e.g. 'Hoi dong nhan dan xa Gia Lam')!
                 primary_unit_name = fallback_name or unique_raw[0]

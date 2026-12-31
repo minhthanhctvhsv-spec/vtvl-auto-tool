@@ -150,6 +150,20 @@ def ward_matches(
     return False
 
 
+def _norm_org_canonical(text: Optional[str]) -> str:
+    """Canonical agency name for matching (expands MTTQ/UBND/HĐND and strips optional 'cơ quan'/'việt nam')."""
+    t = normalize_vn_text(text)
+    if not t:
+        return ""
+    t = re.sub(r"\bmttq\b", "mặt trận tổ quốc", t)
+    t = re.sub(r"\bubnd\b", "ủy ban nhân dân", t)
+    t = re.sub(r"\bh[đd]nd\b", "hội đồng nhân dân", t)
+    t = re.sub(r"^cơ quan\s+", "", t)
+    t = re.sub(r"\bviệt nam\b", "", t)
+    t = " ".join(t.split()).strip()
+    return t
+
+
 def unit_name_match_score(expected_unit: str, actual_org_name: str, tree_node_text: str = "") -> int:
     exp = normalize_vn_text(expected_unit)
     if not exp:
@@ -158,11 +172,20 @@ def unit_name_match_score(expected_unit: str, actual_org_name: str, tree_node_te
     node_clean = _clean_tree_node_label(tree_node_text)
     if act == exp or node_clean == exp:
         return 2
+    exp_c = _norm_org_canonical(exp)
+    act_c = _norm_org_canonical(act)
+    node_c = _norm_org_canonical(node_clean)
+    if exp_c and (act_c == exp_c or node_c == exp_c):
+        return 2
     exp_no = exp[len("trường "):].strip() if exp.startswith("trường ") else exp
     act_no = act[len("trường "):].strip() if act.startswith("trường ") else act
     if exp_no and act_no and exp_no == act_no:
         return 2
     if _contains_word_boundary(act, exp) or _contains_word_boundary(exp, act):
+        return 1
+    if exp_c and act_c and (_contains_word_boundary(act_c, exp_c) or _contains_word_boundary(exp_c, act_c)):
+        return 1
+    if exp_c and node_c and (_contains_word_boundary(node_c, exp_c) or _contains_word_boundary(exp_c, node_c)):
         return 1
     if exp_no and (_contains_word_boundary(act, exp_no) or _contains_word_boundary(node_clean, exp_no)):
         return 1
@@ -729,6 +752,52 @@ class AdminWebDriver:
     # ------------------------------------------------------------------
     # /nguoi-dung: Search, filter, reset & read temp password
     # ------------------------------------------------------------------
+    _USERS_SEARCH_SELECTORS: List[str] = [
+        'input[placeholder="Tìm họ tên, tên đăng nhập, cơ quan"]',
+        'input[placeholder*="tên đăng nhập" i]',
+        'input[placeholder*="họ tên" i]',
+        'input[placeholder="Tìm tên, username..."]',
+        'input[placeholder*="username" i]',
+        'input[placeholder*="Tìm tên" i]',
+        'input[placeholder*="Tìm" i]',
+        "input.ant-input",
+        ".ant-input-affix-wrapper input",
+    ]
+
+    _ORG_SEARCH_SELECTORS: List[str] = [
+        'input[placeholder="Tìm tên hoặc mã cơ quan"]',
+        'input[placeholder*="mã cơ quan" i]',
+        'input[placeholder*="cơ quan" i]',
+        'input[placeholder*="Tìm" i]',
+        "input.ant-input",
+        ".ant-input-affix-wrapper input",
+    ]
+
+    def _wait_for_visible_or_login(
+        self,
+        candidates: List[str],
+        timeout_ms: int,
+        label: str,
+        wait_login_sec: int = 180,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Any:
+        """Wait for an Admin page control; if SPA redirects late to Keycloak login mid-wait, wait for login & resume!"""
+        elapsed = 0
+        step = 250
+        while elapsed <= max(timeout_ms, 500):
+            if stop_event is not None and stop_event.is_set():
+                raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
+            if self._is_login_page():
+                self._wait_for_admin_login_if_needed(wait_login_sec=wait_login_sec, stop_event=stop_event)
+                elapsed = 0
+                continue
+            found = self._first_visible(self._page, candidates)
+            if found is not None:
+                return found
+            self._page.wait_for_timeout(step)
+            elapsed += step
+        raise AdminWebError(f"Không tìm thấy phần tử '{label}' sau {timeout_ms}ms.")
+
     def ensure_users_page_ready(
         self,
         wait_login_sec: int = 180,
@@ -755,23 +824,19 @@ class AdminWebDriver:
             self._page.goto(self._users_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
             self._page.wait_for_timeout(self._search_settle_ms)
 
-        self._wait_for_visible(
-            self._page,
-            [
-                'input[placeholder="Tìm tên, username..."]',
-                'input[placeholder*="username"]',
-                'input[placeholder*="Tìm tên"]',
-                ".ant-input-affix-wrapper input",
-            ],
+        self._wait_for_visible_or_login(
+            self._USERS_SEARCH_SELECTORS,
             self._page_load_ms,
             "ô tìm kiếm /nguoi-dung",
+            wait_login_sec=wait_login_sec,
+            stop_event=stop_event,
         )
 
     def _resolve_user_table_headers(self, table_loc: Any) -> Dict[str, int]:
         expected = {
-            "full_name": ("họ và tên", "ho va ten", "tên đơn vị"),
+            "full_name": ("họ tên", "họ và tên", "ho ten", "ho va ten", "tên đơn vị"),
             "username": ("tên đăng nhập", "ten dang nhap", "username"),
-            "organization": ("đơn vị", "don vi", "cơ quan"),
+            "organization": ("cơ quan chủ quản", "co quan chu quan", "đơn vị", "don vi", "cơ quan", "co quan"),
             "status": ("trạng thái", "trang thai"),
         }
         ths = table_loc.locator("thead th")
@@ -849,12 +914,7 @@ class AdminWebDriver:
         assert self._page is not None
         search_input = self._wait_for_visible(
             self._page,
-            [
-                'input[placeholder="Tìm tên, username..."]',
-                'input[placeholder*="username"]',
-                'input[placeholder*="Tìm tên"]',
-                ".ant-input-affix-wrapper input",
-            ],
+            self._USERS_SEARCH_SELECTORS,
             self._action_ms,
             "ô tìm kiếm /nguoi-dung",
         )
@@ -1043,11 +1103,12 @@ class AdminWebDriver:
         if "/to-chuc" not in (self._page.url or "").lower():
             self._page.goto(self._org_tree_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
             self._page.wait_for_timeout(self._search_settle_ms)
-        self._wait_for_visible(
-            self._page,
-            ['input[placeholder="Tìm tên hoặc mã cơ quan"]', 'input[placeholder*="mã cơ quan"]', ".ant-input-affix-wrapper input"],
+        self._wait_for_visible_or_login(
+            self._ORG_SEARCH_SELECTORS,
             self._page_load_ms,
             "ô tìm kiếm Cây tổ chức",
+            wait_login_sec=wait_login_sec,
+            stop_event=stop_event,
         )
 
     def _extract_org_detail(self) -> OrgInfo:
@@ -1163,7 +1224,7 @@ class AdminWebDriver:
         assert self._page is not None
         search_input = self._wait_for_visible(
             self._page,
-            ['input[placeholder="Tìm tên hoặc mã cơ quan"]', 'input[placeholder*="mã cơ quan"]'],
+            self._ORG_SEARCH_SELECTORS,
             self._action_ms,
             "ô tìm kiếm Cây tổ chức",
         )
@@ -1196,7 +1257,7 @@ class AdminWebDriver:
         assert self._page is not None
         search_input = self._wait_for_visible(
             self._page,
-            ['input[placeholder="Tìm tên hoặc mã cơ quan"]', 'input[placeholder*="mã cơ quan"]'],
+            self._ORG_SEARCH_SELECTORS,
             self._action_ms,
             "ô tìm kiếm Cây tổ chức",
         )
@@ -1354,11 +1415,25 @@ class AdminWebDriver:
                     if ck not in self._kekhai_cache:
                         self.select_role_filter("kekhai")
                         found_rows: List[WebUserRow] = []
-                        for q in _alt_tone_variants(unit_name):
+                        sel_res: Tuple[str, str, str] = ("NOT_FOUND", "", "")
+                        # Try unit_name variants first; if portal abbreviates (e.g. 'MTTQ' vs 'Mặt trận Tổ quốc'),
+                        # fall back to searching by ward core (still filtered to role='Cán bộ kê khai')!
+                        queries = list(_alt_tone_variants(unit_name))
+                        wc_fb = extract_ward_core(ward)
+                        if wc_fb:
+                            for q_w in _alt_tone_variants(wc_fb):
+                                if q_w not in queries:
+                                    queries.append(q_w)
+                        for q in queries:
                             found_rows = self.search_users(q)
-                            if found_rows:
+                            if not found_rows:
+                                continue
+                            sel_res = select_kekhai_account(unit_name, ward, found_rows)
+                            if sel_res[0] == "FOUND":
                                 break
-                        self._kekhai_cache[ck] = select_kekhai_account(unit_name, ward, found_rows)
+                        if not found_rows:
+                            sel_res = select_kekhai_account(unit_name, ward, found_rows)
+                        self._kekhai_cache[ck] = sel_res
                     st_f, u_f, note_f = self._kekhai_cache[ck]
                     if st_f == "FOUND":
                         resolved_f = u_f

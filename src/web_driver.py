@@ -1059,7 +1059,7 @@ class VTVLWebDriver:
             if group == PackagingGroup.HDND_UBND
             else ("nhóm b", "đảng ủy + mttq", "đóng gói & giao nộp")
         )
-        for depth in range(1, 8):
+        for depth in range(1, 16):
             xpath = "xpath=" + "/".join([".."] * depth)
             try:
                 anc = target_table.locator(xpath)
@@ -1628,12 +1628,16 @@ class VTVLWebDriver:
                 elif all_pkg_btns.count() > 0:
                     pkg_btn = all_pkg_btns.first
 
-            if checked_cnt == 0 and (not pkg_btn or not pkg_btn.is_visible() or pkg_btn.is_disabled()):
-                # Check if THIS group's package was ALREADY packaged & sent to upper tier beforehand
+            if checked_cnt == 0:
+                # Live portal keeps the red 'Đóng gói & giao nộp' button visually enabled even when
+                # the branch ALREADY has a submitted package ('Nhánh có 1 gói đã giao nộp, đang chờ cấp trên xử lý')
+                # and all child checkboxes are disabled -> recognize already-submitted state cleanly!
                 card_low = normalize_text(group_card.inner_text()).lower() if group_card is not None else self._safe_body_text().lower()
                 if any(
                     m in card_low
                     for m in (
+                        "nhánh có 1 gói đã giao nộp",
+                        "gói đã giao nộp, đang chờ cấp trên xử lý",
                         "trạng thái: chờ phê duyệt",
                         "trạng thái: đã phê duyệt",
                         "đã giao nộp lại nguyên gói",
@@ -1651,8 +1655,6 @@ class VTVLWebDriver:
                         "total_count": total_created,
                         "status_package": msg,
                     }
-
-            if checked_cnt == 0:
                 raise AutomationError(
                     f"Đã đủ {approved_cnt}/{total_created} đơn vị {PACKAGING_GROUP_LABELS[group]} nhưng không tick chọn được "
                     f"checkbox hồ sơ con nào trên Hàng chờ phê duyệt (có thể gói đã nộp và đang chờ cấp trên duyệt).",
