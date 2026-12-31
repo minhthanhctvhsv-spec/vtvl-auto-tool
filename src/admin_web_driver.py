@@ -529,6 +529,8 @@ class AdminWebDriver:
         logger: Optional[logging.Logger] = None,
         masker: Optional[SecretMaskingFilter] = None,
         on_status: Optional[Callable[[str], None]] = None,
+        admin_username: str = "",
+        admin_password: str = "",
     ):
         self._cdp_url = cdp_url.rstrip("/")
         self._users_url = users_url
@@ -536,6 +538,10 @@ class AdminWebDriver:
         self._logger = logger or logging.getLogger("vtvl_auto")
         self._masker = masker or get_secret_masker()
         self._on_status = on_status
+        self._admin_username = (admin_username or "").strip()
+        self._admin_password = admin_password or ""
+        if self._admin_password:
+            self._masker.register_secret(self._admin_password)
 
         self._pw: Any = None
         self._browser: Any = None
@@ -544,7 +550,7 @@ class AdminWebDriver:
 
         self._page_load_ms = 30000
         self._action_ms = 12000
-        self._search_settle_ms = 1300
+        self._search_settle_ms = 1500
         self._modal_wait_ms = 12000
         self._post_reset_wait_ms = 16000
 
@@ -629,19 +635,149 @@ class AdminWebDriver:
             self._page.goto(self._users_url, wait_until="domcontentloaded", timeout=self._page_load_ms)
             self._page.wait_for_timeout(self._search_settle_ms)
 
+    def _get_live_url(self, page: Any) -> str:
+        """Read the LIVE browser URL via JS evaluation (pumps Playwright Sync CDP events so URL is never stale!)."""
+        if page is None:
+            return ""
+        try:
+            href = page.evaluate("() => window.location.href")
+            if isinstance(href, str) and href.strip():
+                return href.strip()
+        except Exception:
+            pass
+        try:
+            return str(getattr(page, "url", "") or "").strip()
+        except Exception:
+            return ""
+
+    def _is_page_login(self, page: Any) -> bool:
+        if page is None:
+            return False
+        url = self._get_live_url(page).lower()
+        for frag in ("/login", "/dang-nhap", "/auth", "openid-connect/auth", "/realms/", "/login-actions/"):
+            if frag in url:
+                return True
+        try:
+            pwd = page.locator('input[type="password"]')
+            if pwd.count() > 0 and pwd.first.is_visible():
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _find_any_logged_in_page(self) -> Any:
+        """Scan all open CDP tabs: if user completed login in any tab on target host, return that tab."""
+        if self._browser is None:
+            return None
+        host = (urlparse(self._users_url).netloc or "").lower()
+        try:
+            for ctx in self._browser.contexts:
+                for page in ctx.pages:
+                    try:
+                        if page.is_closed():
+                            continue
+                        live_url = self._get_live_url(page).lower()
+                        if host and host in live_url and not self._is_page_login(page):
+                            return page
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return None
+
+    def _try_auto_login_admin(self) -> bool:
+        """Attempt ONE safe auto-login on Keycloak when admin_username + admin_password are configured.
+        Never retries in a loop so a wrong password can never trigger account lockout.
+        """
+        if not (self._admin_username and self._admin_password) or self._page is None:
+            return False
+        try:
+            u_loc = self._first_visible(
+                self._page,
+                ["#username", 'input[name="username"]', 'input[placeholder*="tên đăng nhập" i]'],
+            )
+            p_loc = self._first_visible(
+                self._page,
+                ["#password", 'input[name="password"]', 'input[type="password"]'],
+            )
+            s_loc = self._first_visible(
+                self._page,
+                ["button#kc-login", "input#kc-login", 'button[type="submit"]', 'input[type="submit"]'],
+            )
+            if u_loc is None or p_loc is None or s_loc is None:
+                return False
+
+            self._logger.info(
+                "[Admin Web] Đã cấu hình TK Quản trị '%s' -> đang tự động điền đăng nhập Chrome Quản trị...",
+                self._admin_username,
+            )
+            self._emit_status(f"Đang tự động đăng nhập tài khoản quản trị '{self._admin_username}'...")
+            verified = False
+            for _ in range(3):
+                u_loc.fill("", timeout=self._action_ms)
+                u_loc.fill(self._admin_username, timeout=self._action_ms)
+                p_loc.fill("", timeout=self._action_ms)
+                p_loc.fill(self._admin_password, timeout=self._action_ms)
+                self._page.wait_for_timeout(200)
+                try:
+                    if (
+                        u_loc.input_value(timeout=3000) == self._admin_username
+                        and p_loc.input_value(timeout=3000) == self._admin_password
+                    ):
+                        verified = True
+                        break
+                except Exception:
+                    pass
+                self._page.wait_for_timeout(250)
+            if not verified:
+                self._logger.warning(
+                    "[Admin Web] Không xác minh khớp đủ TK/MK Quản trị trên form Keycloak -> chờ đăng nhập thủ công."
+                )
+                return False
+            s_loc.click(timeout=self._action_ms)
+            self._page.wait_for_timeout(1800)
+            return True
+        except Exception as exc:
+            self._logger.warning("[Admin Web] Tự động đăng nhập quản trị chưa thành công (%s) -> chờ đăng nhập thủ công.", exc)
+            return False
+
     def _wait_for_admin_login_if_needed(
         self,
         wait_login_sec: int = 180,
         stop_event: Optional[threading.Event] = None,
     ) -> None:
-        """If Chrome Quản trị is on the Keycloak login screen, wait patiently for user to sign in
-        and resume AUTOMATICALLY the moment login completes (no need to re-click Run!).
+        """If Chrome Quản trị is on the Keycloak login screen, auto-login (if configured) or wait
+        patiently for user to sign in and resume AUTOMATICALLY the moment login completes.
+        CRITICAL: Always pump Playwright Sync's event loop via wait_for_timeout() + live URL check
+        (never pure time.sleep() + cached page.url, which freezes URL updates for the full 180s!).
         """
         if not self._is_login_page():
             return
+
+        # Attempt 1 automatic Keycloak login if user configured admin_username + admin_password
+        if self._admin_username and self._admin_password:
+            if self._try_auto_login_admin():
+                # Give Keycloak -> SPA redirect up to 10s to finish settling
+                for _ in range(10):
+                    if stop_event is not None and stop_event.is_set():
+                        raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
+                    if self._page is not None and not self._page.is_closed() and not self._is_login_page():
+                        self._page.wait_for_timeout(1000)
+                        if not self._page.is_closed() and not self._is_login_page():
+                            self._logger.info("[Admin Web] Đã tự động đăng nhập quản trị thành công -> chạy tiếp!")
+                            return
+                    try:
+                        self._page.wait_for_timeout(1000)
+                    except Exception:
+                        time.sleep(0.5)
+                self._logger.warning(
+                    "[Admin Web] Tự đăng nhập quản trị chưa chuyển qua màn hình đăng nhập (kiểm tra lại TK/MK hoặc OTP) -> "
+                    "vui lòng hoàn tất đăng nhập trên Chrome..."
+                )
+
         if wait_login_sec <= 0:
             raise NotLoggedInError(
-                f"Chrome Quản trị đang ở màn hình đăng nhập ({self._page.url}). "
+                f"Chrome Quản trị đang ở màn hình đăng nhập ({self._get_live_url(self._page)}). "
                 "Vui lòng đăng nhập tài khoản quản trị thành phố rồi chạy lại."
             )
         self._logger.info(
@@ -656,17 +792,40 @@ class AdminWebDriver:
                 raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
             try:
                 if self._page is None or self._page.is_closed():
-                    raise NotLoggedInError("Cửa sổ Chrome Quản trị đã bị đóng trước khi hoàn tất đăng nhập.")
+                    recovered = self._find_any_logged_in_page() or self._pick_best_page()
+                    if recovered is not None and not recovered.is_closed():
+                        self._page = recovered
+                        self._context = recovered.context
+                    else:
+                        raise NotLoggedInError("Cửa sổ Chrome Quản trị đã bị đóng trước khi hoàn tất đăng nhập.")
+
                 if not self._is_login_page():
                     self._page.wait_for_timeout(1200)
                     if not self._page.is_closed() and not self._is_login_page():
                         self._logger.info("[Admin Web] Đã xác nhận đăng nhập quản trị thành công -> tự động chạy tiếp!")
                         return
+
+                other_logged = self._find_any_logged_in_page()
+                if other_logged is not None and other_logged is not self._page:
+                    self._page = other_logged
+                    self._context = other_logged.context
+                    self._page.wait_for_timeout(800)
+                    self._logger.info("[Admin Web] Đã phát hiện tab Chrome Quản trị đăng nhập thành công -> tự động chạy tiếp!")
+                    return
             except NotLoggedInError:
                 raise
+            except EmergencyStopError:
+                raise
             except Exception as exc:
-                raise NotLoggedInError(f"Mất kết nối tới cửa sổ Chrome Quản trị khi chờ đăng nhập: {exc}") from exc
-            time.sleep(1.0)
+                # Ignore transient execution-context-destroyed errors mid-redirect; only fail if page vanished
+                if self._page is None or self._page.is_closed():
+                    raise NotLoggedInError(f"Mất kết nối tới cửa sổ Chrome Quản trị khi chờ đăng nhập: {exc}") from exc
+
+            # CRITICAL: Pump Playwright Sync event loop so CDP navigation events update page.url immediately!
+            try:
+                self._page.wait_for_timeout(1000)
+            except Exception:
+                time.sleep(0.5)
         raise NotLoggedInError(
             f"Quá thời gian chờ ({wait_login_sec}s) đăng nhập tài khoản quản trị trên Chrome Quản trị."
         )
@@ -691,12 +850,21 @@ class AdminWebDriver:
         best_score = -1
         for ctx in self._browser.contexts:
             for page in ctx.pages:
-                url = (page.url or "").lower()
+                try:
+                    if page.is_closed() is True:
+                        continue
+                except Exception:
+                    pass
+                url = (self._get_live_url(page) or "").lower()
                 score = 0
                 if host and host in url:
                     score += 10
                 if path and path in url:
                     score += 5
+                if score == 0 and any(tok in url for tok in ("dcs.vn", "openid-connect/auth", "/realms/", "/auth/", "/login")):
+                    score = 6
+                elif score == 0 and url and not url.startswith(("chrome://", "about:", "devtools://")):
+                    score = 1
                 if score > best_score and score > 0:
                     best_score = score
                     best_page = page
@@ -727,17 +895,7 @@ class AdminWebDriver:
 
     def _is_login_page(self) -> bool:
         assert self._page is not None
-        url = (self._page.url or "").lower()
-        for frag in ("/login", "/dang-nhap", "/auth", "openid-connect/auth"):
-            if frag in url:
-                return True
-        try:
-            pwd = self._page.locator('input[type="password"]')
-            if pwd.count() > 0 and pwd.first.is_visible():
-                return True
-        except Exception:
-            pass
-        return False
+        return self._is_page_login(self._page)
 
     def _wait_loading_gone(self) -> None:
         assert self._page is not None
@@ -884,33 +1042,94 @@ class AdminWebDriver:
             return False
         labels = {"all": "Mọi vai trò", "kekhai": "Cán bộ kê khai", "pheduyet": "Người phê duyệt"}
         target = labels.get(role_key, role_key)
-        dropdown = self._first_visible(self._page, [".ant-select"])
+        dropdown = self._first_visible(
+            self._page,
+            ['.ant-select:has([aria-label="Lọc vai trò"])', ".ant-select"],
+        )
         if dropdown is None:
             return False
-        try:
-            if _clean_text(dropdown.inner_text()).casefold() == target.casefold():
-                return True
-            dropdown.click(timeout=self._action_ms)
-            self._page.wait_for_timeout(350)
-            opt = self._first_visible(
-                self._page,
-                [f'.ant-select-item-option[title="{target}"]', f'.ant-select-item-option:has-text("{target}")'],
-            )
-            if opt is None:
-                self._page.keyboard.press("Escape")
-                return False
-            opt.click(timeout=self._action_ms)
-            self._page.wait_for_timeout(self._search_settle_ms)
-            self._wait_loading_gone()
+        if _clean_text(dropdown.inner_text()).casefold() == target.casefold():
             return True
-        except Exception:
-            try:
-                self._page.keyboard.press("Escape")
-            except Exception:
-                pass
-            return False
 
-    def search_users(self, query: str) -> List[WebUserRow]:
+        for attempt in range(2):
+            try:
+                if "ant-select-open" not in (dropdown.get_attribute("class") or ""):
+                    dropdown.click(timeout=self._action_ms)
+                # Wait up to 2s for Ant Design 5 ant-slide-up-enter animation to finish (can throttle when unfocused!)
+                open_dd = None
+                dd_loc = self._page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+                for _ in range(14):
+                    self._page.wait_for_timeout(150)
+                    if dd_loc.count() > 0:
+                        cand = dd_loc.last
+                        if cand.is_visible() and "ant-slide-up-enter-start" not in (cand.get_attribute("class") or ""):
+                            open_dd = cand
+                            break
+                if open_dd is None and dd_loc.count() > 0:
+                    open_dd = dd_loc.last
+
+                root = open_dd if open_dd is not None else self._page
+                opt_sels = [
+                    f'.ant-select-item-option[title="{target}"]',
+                    f'.ant-select-item-option:has-text("{target}")',
+                ]
+
+                def _find_opt(scope: Any) -> Any:
+                    for sel in opt_sels:
+                        try:
+                            loc = scope.locator(sel)
+                            if loc.count() > 0:
+                                return loc.first
+                        except Exception:
+                            continue
+                    return None
+
+                opt = _find_opt(root)
+                # Scroll Ant Design virtual list if the target role option is below the fold (13+ items!)
+                if opt is None and open_dd is not None:
+                    holder = open_dd.locator(".rc-virtual-list-holder").first
+                    if holder.count() > 0:
+                        for scroll_y in (0, 140, 280, 420, 600):
+                            try:
+                                holder.evaluate("(el, y) => { el.scrollTop = y; }", scroll_y)
+                                self._page.wait_for_timeout(150)
+                            except Exception:
+                                break
+                            opt = _find_opt(open_dd)
+                            if opt is not None:
+                                break
+
+                if opt is None:
+                    self._page.keyboard.press("Escape")
+                    continue
+
+                try:
+                    opt.scroll_into_view_if_needed(timeout=2000)
+                except Exception:
+                    pass
+                try:
+                    opt.click(force=True, timeout=self._action_ms)
+                except Exception:
+                    opt.evaluate("(el) => el.click()")
+
+                self._page.wait_for_timeout(self._search_settle_ms)
+                self._wait_loading_gone()
+                if _clean_text(dropdown.inner_text()).casefold() == target.casefold():
+                    return True
+            except Exception as exc:
+                self._logger.debug("select_role_filter('%s') attempt %d error: %s", role_key, attempt + 1, exc)
+                try:
+                    self._page.keyboard.press("Escape")
+                    self._page.wait_for_timeout(200)
+                except Exception:
+                    pass
+        return _clean_text(dropdown.inner_text()).casefold() == target.casefold()
+
+    def search_users(
+        self,
+        query: str,
+        expected_prefix: Optional[AccountPrefix] = None,
+    ) -> List[WebUserRow]:
         assert self._page is not None
         search_input = self._wait_for_visible(
             self._page,
@@ -924,7 +1143,16 @@ class AdminWebDriver:
         search_input.press("Enter")
         self._page.wait_for_timeout(self._search_settle_ms)
         self._wait_loading_gone()
-        return self._parse_user_table()
+        rows = self._parse_user_table()
+        # Guard against Ant Design search debounce / delayed table refresh returning stale rows from previous role!
+        if expected_prefix is not None and rows and not any(detect_prefix(r.username) == expected_prefix for r in rows):
+            for _ in range(6):
+                self._page.wait_for_timeout(500)
+                self._wait_loading_gone()
+                rows = self._parse_user_table()
+                if not rows or any(detect_prefix(r.username) == expected_prefix for r in rows):
+                    break
+        return rows
 
     def find_exact_user(self, username: str) -> Tuple[Optional[WebUserRow], List[WebUserRow]]:
         rows = self.search_users(username)
@@ -1361,6 +1589,46 @@ class AdminWebDriver:
     # ------------------------------------------------------------------
     # Account Resolver: auto-discover missing kekhai & pheduyet usernames
     # ------------------------------------------------------------------
+    def prefetch_pheduyet_for_wards(
+        self,
+        wards: List[str],
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
+        """Batch pre-fetch all unique secretary (pheduyet) accounts with ONE single dropdown switch."""
+        unique_wards: List[Tuple[str, str]] = []
+        seen_cores: set[str] = set()
+        for w in wards:
+            w_clean = (w or "").strip()
+            if not w_clean:
+                continue
+            wc = extract_ward_core(w_clean) or normalize_vn_text(w_clean)
+            if wc and wc not in seen_cores and wc not in self._pheduyet_cache:
+                seen_cores.add(wc)
+                unique_wards.append((wc, w_clean))
+        if not unique_wards:
+            return
+
+        self._logger.info(
+            "[Tự dò TK] Dò nhanh TK Bí thư (pheduyet) cho %d xã/phường (1 lần lọc vai trò)...",
+            len(unique_wards),
+        )
+        self.select_role_filter("pheduyet")
+        for idx, (wc, w_clean) in enumerate(unique_wards, start=1):
+            if stop_event is not None and stop_event.is_set():
+                raise EmergencyStopError("Người dùng đã kích hoạt nút Dừng khẩn cấp.")
+            self._emit_status(f"Đang dò TK Bí thư ({idx}/{len(unique_wards)}): {w_clean}...")
+            found_rows: List[WebUserRow] = []
+            sel_res: Tuple[str, str, str] = ("NOT_FOUND", "", f"Không thấy TK pheduyet cho '{w_clean}'")
+            for q in _alt_tone_variants(wc):
+                found_rows = self.search_users(q, expected_prefix=AccountPrefix.PHEDUYET)
+                if found_rows:
+                    sel_res = select_pheduyet_account(w_clean, found_rows)
+                    if sel_res[0] == "FOUND":
+                        break
+            if not found_rows:
+                sel_res = select_pheduyet_account(w_clean, found_rows)
+            self._pheduyet_cache[wc] = sel_res
+
     def resolve_accounts_for_row(
         self,
         row: AccountRow,
@@ -1368,6 +1636,7 @@ class AdminWebDriver:
         overwrite: bool = False,
         dry_run: bool = False,
         timestamp: str = "",
+        reset_role_filter: bool = True,
     ) -> AccountResolveResult:
         ward = row.ward.strip()
         unit_name = row.unit_name.strip()
@@ -1425,7 +1694,7 @@ class AdminWebDriver:
                                 if q_w not in queries:
                                     queries.append(q_w)
                         for q in queries:
-                            found_rows = self.search_users(q)
+                            found_rows = self.search_users(q, expected_prefix=AccountPrefix.KEKHAI)
                             if not found_rows:
                                 continue
                             sel_res = select_kekhai_account(unit_name, ward, found_rows)
@@ -1454,11 +1723,16 @@ class AdminWebDriver:
                     if wc not in self._pheduyet_cache:
                         self.select_role_filter("pheduyet")
                         found_rows = []
+                        sel_res_k: Tuple[str, str, str] = ("NOT_FOUND", "", f"Không thấy TK pheduyet cho '{ward}'")
                         for q in _alt_tone_variants(wc):
-                            found_rows = self.search_users(q)
+                            found_rows = self.search_users(q, expected_prefix=AccountPrefix.PHEDUYET)
                             if found_rows:
-                                break
-                        self._pheduyet_cache[wc] = select_pheduyet_account(ward, found_rows)
+                                sel_res_k = select_pheduyet_account(ward, found_rows)
+                                if sel_res_k[0] == "FOUND":
+                                    break
+                        if not found_rows:
+                            sel_res_k = select_pheduyet_account(ward, found_rows)
+                        self._pheduyet_cache[wc] = sel_res_k
                     st_k, u_k, note_k = self._pheduyet_cache[wc]
                     if st_k == "FOUND":
                         resolved_k = u_k
@@ -1470,10 +1744,11 @@ class AdminWebDriver:
                         had_nf = True
                         notes.append(note_k)
         finally:
-            try:
-                self.select_role_filter("all")
-            except Exception:
-                pass
+            if reset_role_filter:
+                try:
+                    self.select_role_filter("all")
+                except Exception:
+                    pass
 
         if dry_run:
             status = AccountProcessStatus.DRY_RUN

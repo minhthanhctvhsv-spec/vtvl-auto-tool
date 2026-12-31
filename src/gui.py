@@ -592,6 +592,33 @@ class MainWindow(QMainWindow):
         )
         acc_form.addRow(self.lbl_upper_sec, self.ed_upper_secretary)
 
+        self.lbl_admin_cred = QLabel("TK Quản trị (tự đăng nhập):")
+        self.ed_admin_user = QLineEdit()
+        self.ed_admin_user.setPlaceholderText("Tên đăng nhập quản trị (để trống = đăng nhập tay)")
+        self.ed_admin_user.setMaximumWidth(250)
+        self.ed_admin_pass = QLineEdit()
+        self.ed_admin_pass.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_admin_pass.setPlaceholderText("Mật khẩu quản trị (tự động ẩn trong log)")
+        self.ed_admin_pass.setMaximumWidth(250)
+        self.btn_toggle_admin_pass = QPushButton("👁")
+        self.btn_toggle_admin_pass.setCheckable(True)
+        self.btn_toggle_admin_pass.setFixedWidth(34)
+        self.btn_toggle_admin_pass.setToolTip("Hiện / Ẩn mật khẩu quản trị")
+        self.btn_toggle_admin_pass.toggled.connect(
+            lambda checked: self.ed_admin_pass.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+        )
+        self.lbl_admin_hint = QLabel("(Tự điền đăng nhập Chrome Quản trị khi vào /nguoi-dung)")
+        self.lbl_admin_hint.setStyleSheet("color: #6B7280; font-size: 8.5pt;")
+        self.row_admin_cred_widget = self._hbox(
+            self.ed_admin_user,
+            self.ed_admin_pass,
+            self.btn_toggle_admin_pass,
+            self.lbl_admin_hint,
+        )
+        acc_form.addRow(self.lbl_admin_cred, self.row_admin_cred_widget)
+
         acc_opts = QHBoxLayout()
         self.lbl_filter_ward_inline = QLabel("Lọc Xã/phường:")
         acc_opts.addWidget(self.lbl_filter_ward_inline)
@@ -1270,8 +1297,10 @@ class MainWindow(QMainWindow):
             "Kỳ kê khai && Tùy chọn chạy" if uses_excel_source else "Thư mục dữ liệu && Kỳ kê khai"
         )
 
-        # Hide Mode-1-only password-change checkboxes when in Mode 2 (Excel source)
+        # Hide Mode-1-only password-change checkboxes & Admin login box when in Mode 2 (Excel source)
         show_pwd_opts = is_m1 or is_m3
+        self.lbl_admin_cred.setVisible(show_pwd_opts)
+        self.row_admin_cred_widget.setVisible(show_pwd_opts)
         self.chk_acc_retry.setVisible(show_pwd_opts)
         self.chk_acc_dryrun.setVisible(show_pwd_opts)
         self.chk_must_change_reset.setVisible(show_pwd_opts)
@@ -1518,6 +1547,8 @@ class MainWindow(QMainWindow):
 
         self.ed_acc_excel.setText(self.config.account_excel_path)
         self.ed_excel_src_dir.setText(self.config.excel_source_dir)
+        self.ed_admin_user.setText(getattr(self.config, "admin_username", "") or "")
+        self.ed_admin_pass.setText(getattr(self.config, "admin_password", "") or "")
         self.ed_filter_ward.setText(self.config.filter_ward)
         self.chk_acc_retry.setChecked(self.config.retry_failed_accounts)
         self.chk_acc_dryrun.setChecked(self.config.dry_run_accounts)
@@ -1559,6 +1590,8 @@ class MainWindow(QMainWindow):
             dry_run_accounts=self.chk_acc_dryrun.isChecked(),
             must_change_reset=self.chk_must_change_reset.isChecked(),
             admin_cdp_url=f"http://127.0.0.1:{cdp_port}",
+            admin_username=self.ed_admin_user.text().strip(),
+            admin_password=self.ed_admin_pass.text(),
         )
         self.config = cfg
         save_config(cfg)
@@ -2832,6 +2865,9 @@ class MainWindow(QMainWindow):
         self.btn_src_folder.setEnabled(en)
         self.btn_src_excel.setEnabled(en)
         self.ed_upper_secretary.setEnabled(en)
+        self.ed_admin_user.setEnabled(en)
+        self.ed_admin_pass.setEnabled(en)
+        self.btn_toggle_admin_pass.setEnabled(en)
         self.btn_pick_acc.setEnabled(en)
         self.btn_create_tpl.setEnabled(en)
         self.btn_pick_excel_src.setEnabled(en)

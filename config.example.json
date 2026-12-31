@@ -30,5 +30,7 @@
   "retry_failed_accounts": false,
   "dry_run_accounts": false,
   "must_change_reset": false,
-  "admin_cdp_url": "http://127.0.0.1:9222"
+  "admin_cdp_url": "http://127.0.0.1:9222",
+  "admin_username": "",
+  "admin_password": ""
 }

@@ -131,6 +131,8 @@ class RunConfig:
     dry_run_accounts: bool = False
     must_change_reset: bool = False
     admin_cdp_url: str = DEFAULT_ADMIN_CDP_URL
+    admin_username: str = ""
+    admin_password: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
