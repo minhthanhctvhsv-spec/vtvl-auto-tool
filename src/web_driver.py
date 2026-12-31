@@ -1081,8 +1081,8 @@ class VTVLWebDriver:
             return
         try:
             card_txt = normalize_text(group_card.inner_text())
-            m_tot = re.search(r"tổng số\s+(\d+)\s+bản ghi", card_txt, re.IGNORECASE)
-            if m_tot and int(m_tot.group(1)) <= 20:
+            m_tot = re.search(r"tổng số\s+(\d[\d.,]*)\s+bản ghi", card_txt, re.IGNORECASE)
+            if m_tot and int(re.sub(r"[^\d]", "", m_tot.group(1))) <= 20:
                 return
             # Try native <select> or Ant/custom combobox inside group_card
             sel_el = group_card.locator("select").first
@@ -1415,12 +1415,12 @@ class VTVLWebDriver:
             return None, None, None
         try:
             txt = normalize_text(group_card.inner_text())
-            m_created = re.search(r"đã tạo\s+(\d+)\s*/\s*\d+", txt, re.IGNORECASE)
-            m_approved = re.search(r"đã duyệt\s+(\d+)", txt, re.IGNORECASE)
-            m_pending = re.search(r"chờ xử lý\s+(\d+)", txt, re.IGNORECASE)
-            created_v = int(m_created.group(1)) if m_created else None
-            approved_v = int(m_approved.group(1)) if m_approved else None
-            pending_v = int(m_pending.group(1)) if m_pending else None
+            m_created = re.search(r"đã tạo\s+(\d[\d.,]*)\s*/\s*\d[\d.,]*", txt, re.IGNORECASE)
+            m_approved = re.search(r"đã duyệt\s+(\d[\d.,]*)", txt, re.IGNORECASE)
+            m_pending = re.search(r"chờ xử lý\s+(\d[\d.,]*)", txt, re.IGNORECASE)
+            created_v = int(re.sub(r"[^\d]", "", m_created.group(1))) if m_created else None
+            approved_v = int(re.sub(r"[^\d]", "", m_approved.group(1))) if m_approved else None
+            pending_v = int(re.sub(r"[^\d]", "", m_pending.group(1))) if m_pending else None
             return approved_v, created_v, pending_v
         except Exception:
             return None, None, None

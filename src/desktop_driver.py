@@ -60,8 +60,14 @@ RECEIPT_REGEX = re.compile(
     re.IGNORECASE,
 )
 VERSION_REGEX = re.compile(r"\bV\d+\b", re.IGNORECASE)
-TOTAL_ROWS_BTN_REGEX = re.compile(r"^tất cả\s+(\d+)$", re.IGNORECASE)
-DELETE_N_ROWS_BTN_REGEX = re.compile(r"^xóa\s+(\d+)\s+dòng$", re.IGNORECASE)
+TOTAL_ROWS_BTN_REGEX = re.compile(r"^tất cả\s+(\d[\d.,\s\u00a0]*)$", re.IGNORECASE)
+DELETE_N_ROWS_BTN_REGEX = re.compile(r"^xóa\s+(\d[\d.,\s\u00a0]*)\s+dòng$", re.IGNORECASE)
+
+
+def _parse_vn_int(raw: str) -> int:
+    """Parse Vietnamese/locale formatted integer strings such as '1.356', '1,356', or '12'."""
+    digits = re.sub(r"[^\d]", "", str(raw or ""))
+    return int(digits) if digits else 0
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -1284,13 +1290,13 @@ class VTVLDesktopDriver:
     # STEP 5: Delete old data in strict reverse dependency order
     # ------------------------------------------------------------------
     def _read_total_rows_badge(self) -> Optional[int]:
-        """Read exact row count from live v1.2.39 pill button 'Tất cả <N>' (e.g. 'Tất cả 34')."""
+        """Read exact row count from live v1.2.39 pill button 'Tất cả <N>' (supports thousands dots e.g. 'Tất cả 1.356')."""
         for b in self._query_type("Button"):
             try:
                 t = normalize_text(b.window_text() or "")
                 m = TOTAL_ROWS_BTN_REGEX.match(t)
                 if m:
-                    return int(m.group(1))
+                    return _parse_vn_int(m.group(1))
             except Exception:
                 continue
         return None
@@ -1323,13 +1329,13 @@ class VTVLDesktopDriver:
         return len(row_cbs)
 
     def _find_delete_n_rows_button(self) -> Tuple[Optional[UIAWrapper], int]:
-        """Locate the toolbar button 'Xóa <N> dòng' (appears after selecting rows in Glide Data Grid)."""
+        """Locate the toolbar button 'Xóa <N> dòng' (supports thousands dots e.g. 'Xóa 1.356 dòng')."""
         for b in self._query_type("Button"):
             try:
                 t = normalize_text(b.window_text() or "")
                 m = DELETE_N_ROWS_BTN_REGEX.match(t)
                 if m and b.is_visible():
-                    return b, int(m.group(1))
+                    return b, _parse_vn_int(m.group(1))
             except Exception:
                 continue
         return None, 0
@@ -1390,15 +1396,29 @@ class VTVLDesktopDriver:
 
             # Allow newly mounted canvas to finish painting before clicking header checkbox
             time.sleep(1.0)
-            # Cover BOTH tall 2-line wrapped headers (e.g. D2: checkbox center ~dx=22, dy=39 CSS px)
+            # Cover BOTH tall 2-line wrapped headers (e.g. D2/B1: checkbox center ~dx=20, dy=38 CSS px)
             # AND standard 1-line headers (~dx=17, dy=24 CSS px).
-            for dx_css, dy_css in ((20, 38), (20, 24), (20, 46), (17, 30), (17, 18)):
+            brought_front = False
+            for idx_pt, (dx_css, dy_css) in enumerate(((20, 38), (20, 24), (20, 46), (17, 30), (17, 18))):
+                # If WebView2 was occluded behind another window, React paint can throttle past 3s.
+                # Bring Desktop App to front on retry and re-check BEFORE clicking so we never untick!
+                if idx_pt >= 1 and not brought_front:
+                    brought_front = True
+                    try:
+                        self._bring_to_front(win)
+                        time.sleep(0.7)
+                    except Exception:
+                        pass
+                    del_n_btn, sel_cnt = self._find_delete_n_rows_button()
+                    if del_n_btn is not None and sel_cnt > 0:
+                        return del_n_btn, sel_cnt
+
                 px = int(cr.left + round(dx_css * scale))
                 py = int(cr.top + round(dy_css * scale))
                 self._click_physical_on_window(win, px, py)
 
-                # Poll up to 3.0s so a very laggy app never gets double-clicked & unticked!
-                poll_end = time.monotonic() + 3.0
+                # Poll up to 4.0s so a large grid (1.356+ rows) or laggy WebView2 never gets double-clicked & unticked!
+                poll_end = time.monotonic() + 4.0
                 while time.monotonic() < poll_end:
                     time.sleep(0.35)
                     del_n_btn, sel_cnt = self._find_delete_n_rows_button()
@@ -1538,12 +1558,27 @@ class VTVLDesktopDriver:
                 if not del_action_btn.is_enabled():
                     raise AutomationError(f"Nút 'Xóa {selected_cnt} dòng' không khả dụng tại biểu '{key}'.", step=step)
 
-                self.logger.info(f"[Bước 5] Biểu '{key}': đã chọn {selected_cnt}/{before_count} dòng -> bấm '{del_action_btn.window_text()}'...")
+                del_btn_label = normalize_text(del_action_btn.window_text() or "")
+                dotted_cnt = f"{selected_cnt:,}".replace(",", ".")
+                confirm_labels: List[str] = []
+                for lbl in (
+                    del_btn_label,
+                    f"Xóa {dotted_cnt} dòng",
+                    f"Xóa {selected_cnt} dòng",
+                    "Xác nhận xóa",
+                    "Xác nhận",
+                    "Đồng ý",
+                    "Xóa",
+                ):
+                    if lbl and lbl not in confirm_labels:
+                        confirm_labels.append(lbl)
+
+                self.logger.info(f"[Bước 5] Biểu '{key}': đã chọn {selected_cnt}/{before_count} dòng -> bấm '{del_btn_label or del_action_btn.window_text()}'...")
                 # Open delete modal via zero-mouse LegacyIAccessible/Invoke, fallback to PostMessage
                 self._legacy_do_default_action(del_action_btn)
                 time.sleep(0.8)
                 confirm_btn = self._find_modal_button(
-                    [f"Xóa {selected_cnt} dòng", "Xác nhận xóa", "Xác nhận", "Đồng ý", "Xóa"],
+                    confirm_labels,
                     exclude_ctrl=del_action_btn,
                     exclude_exact=["Xóa dòng"],
                     timeout_sec=4.0,
@@ -1552,7 +1587,7 @@ class VTVLDesktopDriver:
                     self._click_physical_ctrl(del_action_btn, focus_main=True)
                     time.sleep(0.8)
                     confirm_btn = self._find_modal_button(
-                        [f"Xóa {selected_cnt} dòng", "Xác nhận xóa", "Xác nhận", "Đồng ý", "Xóa"],
+                        confirm_labels,
                         exclude_ctrl=del_action_btn,
                         exclude_exact=["Xóa dòng"],
                         timeout_sec=7.0,
@@ -1560,18 +1595,19 @@ class VTVLDesktopDriver:
                 if confirm_btn is not None:
                     # Proven zero-mouse modal confirm via UIA Invoke (works even when RDP is inactive!)
                     self._invoke_button(confirm_btn, focus_main=True)
-                    time.sleep(1.6)
+                    time.sleep(1.8 if before_count < 500 else 2.8)
                     still_modal = self._find_modal_button(
-                        [f"Xóa {selected_cnt} dòng", "Xác nhận xóa", "Xác nhận", "Đồng ý"],
+                        confirm_labels[:-1],
                         exclude_ctrl=del_action_btn,
                         exclude_exact=["Xóa dòng"],
                         timeout_sec=0.8,
                     )
                     if still_modal is not None:
                         self._click_physical_ctrl(still_modal, focus_main=True)
-                        time.sleep(1.2)
+                        time.sleep(1.5)
 
-                deadline = time.monotonic() + self.config.action_timeout_sec
+                delete_timeout = max(self.config.action_timeout_sec, 120) if before_count >= 500 else self.config.action_timeout_sec
+                deadline = time.monotonic() + delete_timeout
                 after_count = before_count
                 while time.monotonic() < deadline:
                     time.sleep(0.8)
