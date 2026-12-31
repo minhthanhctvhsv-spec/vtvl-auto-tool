@@ -1289,9 +1289,9 @@ class VTVLWebDriver:
         step = WorkflowStep.STEP_9_WEB_APPROVE.value
         self.ensure_logged_in(unit.secretary_creds, step=step)
 
-        # After Desktop Step 8 submits, server backend takes ~5-30s (or more under load) to process
-        # and flip the Web row from 'Đã trả về cấp dưới'/'Đã trả xuống' -> 'Chờ phê duyệt' with 'Phê duyệt' button!
-        wait_deadline = time.monotonic() + max(90, int(self.config.action_timeout_sec))
+        # After Desktop Step 8 submits, server backend takes ~5-90s (especially for 3,300+ row MTTQ files)
+        # to finish ingesting and flip the Web row from 'Đã trả xuống' -> 'Chờ phê duyệt' with 'Phê duyệt' button!
+        wait_deadline = time.monotonic() + max(150, int(self.config.action_timeout_sec))
         row: Optional[Locator] = None
         row_text = ""
         ui_version = ""

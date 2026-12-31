@@ -2202,53 +2202,142 @@ class VTVLDesktopDriver:
         if not submit_btn.is_enabled():
             raise AutomationError("Nút 'Giao nộp hồ sơ kê khai' đang bị khóa (chưa đủ điều kiện giao nộp).", step=step)
 
-        self._click(submit_btn)
-        time.sleep(2.5)
-        confirm_btn = self._find_modal_button(
-            ["Xác nhận giao nộp", "Giao nộp hồ sơ", "Giao nộp", "Xác nhận", "Đồng ý"],
-            exclude_ctrl=submit_btn,
-            timeout_sec=10.0,
-        )
-        if confirm_btn is not None:
-            self._invoke_button(confirm_btn, focus_main=True)
-            time.sleep(2.0)
-            still_modal = self._find_modal_button(
-                ["Xác nhận giao nộp", "Giao nộp hồ sơ", "Giao nộp", "Xác nhận", "Đồng ý"],
-                exclude_ctrl=submit_btn,
-                timeout_sec=1.0,
+        def _trigger_submit_click(btn_ctrl: UIAWrapper, attempt_no: int, max_attempts: int) -> None:
+            self.logger.info(
+                f"[Bước 8] Bấm 'Giao nộp hồ sơ kê khai' (lần {attempt_no}/{max_attempts}) cho '{unit.unit_code}'..."
             )
-            if still_modal is not None:
-                self._click_physical_ctrl(still_modal, focus_main=True)
-                time.sleep(1.5)
+            self._scroll_into_view(btn_ctrl)
+            self._click(btn_ctrl)
+            time.sleep(2.2)
+            confirm_btn = self._find_modal_button(
+                ["Xác nhận giao nộp", "Giao nộp hồ sơ", "Giao nộp", "Xác nhận", "Đồng ý"],
+                exclude_ctrl=btn_ctrl,
+                timeout_sec=8.0,
+            )
+            if confirm_btn is not None:
+                self._invoke_button(confirm_btn, focus_main=True)
+                time.sleep(2.0)
+                still_modal = self._find_modal_button(
+                    ["Xác nhận giao nộp", "Giao nộp hồ sơ", "Giao nộp", "Xác nhận", "Đồng ý"],
+                    exclude_ctrl=btn_ctrl,
+                    timeout_sec=1.0,
+                )
+                if still_modal is not None:
+                    self._click_physical_ctrl(still_modal, focus_main=True)
+                    time.sleep(1.5)
+
+        max_submit_attempts = 3
+        submit_attempt = 1
+        _trigger_submit_click(submit_btn, submit_attempt, max_submit_attempts)
 
         deadline = time.monotonic() + self.config.sync_timeout_sec
         new_receipt = ""
         new_ver = ""
         succeeded = False
+        idle_since: Optional[float] = None
+        last_txt = ""
+
+        ok_banners = (
+            "giao nộp dữ liệu kê khai thành công",
+            "giao nộp thành công",
+            "vừa được chuyển sang đang kiểm chứng",
+            "vừa được chuyển sang đã gửi cấp trên",
+            "vừa được chuyển sang chờ phê duyệt",
+        )
+        busy_markers = (
+            "không bấm lại",
+            "mất vài chục phút",
+            "đang giao nộp",
+            "đang gửi hồ sơ",
+            "đang xử lý giao nộp",
+        )
+        retryable_submit_errors = (
+            "máy chủ chưa nạp được",
+            "thất bại",
+        )
+
         while time.monotonic() < deadline:
             time.sleep(0.8)
             txt = normalize_text(self._collect_texts())
+            last_txt = txt
             low = txt.lower()
             for net_err in ["lỗi mạng", "mất kết nối", "failed to fetch"]:
                 if net_err in low:
                     raise NetworkError(f"Lỗi mạng khi giao nộp hồ sơ ('{net_err}').", step=step)
-            if "thất bại" in low:
-                raise AutomationError("Giao nộp hồ sơ kê khai báo thất bại.", step=step, detail={"screen_excerpt": txt[:1200]})
 
             cur_receipt, cur_ver = self._extract_latest_receipt(txt)
             is_new_receipt = bool(cur_receipt) and (cur_receipt != prev_receipt)
-            is_ok_banner = any(ok in low for ok in ["giao nộp dữ liệu kê khai thành công", "giao nộp thành công", "vừa được chuyển sang đang kiểm chứng"])
+            is_ok_banner = any(ok in low for ok in ok_banners)
 
-            if is_new_receipt or (not prev_receipt and is_ok_banner):
+            if is_new_receipt:
                 new_receipt = cur_receipt
                 new_ver = cur_ver
                 succeeded = True
                 break
 
+            if is_ok_banner:
+                # Toast appeared (e.g. 'Hồ sơ vừa được chuyển sang Đã gửi cấp trên') before Lịch sử refreshed:
+                # wait up to 12s to capture the new GN-... receipt & V-version cleanly!
+                settle_end = time.monotonic() + 12.0
+                while time.monotonic() < settle_end:
+                    time.sleep(0.8)
+                    t2 = normalize_text(self._collect_texts())
+                    r2, v2 = self._extract_latest_receipt(t2)
+                    if r2 and r2 != prev_receipt:
+                        cur_receipt, cur_ver = r2, v2
+                        break
+                new_receipt = cur_receipt if cur_receipt != prev_receipt else ""
+                new_ver = cur_ver if cur_receipt != prev_receipt else ""
+                succeeded = True
+                break
+
+            # Check whether Desktop App is actively submitting (spinner / disabled button / 'không bấm lại')
+            cur_btn = self._find_by_type(
+                "Button",
+                ["Giao nộp hồ sơ kê khai", "Giao nộp hồ sơ"],
+                timeout_sec=0.2,
+                allow_offscreen=True,
+            )
+            is_busy = any(m in low for m in busy_markers) or (cur_btn is not None and not cur_btn.is_enabled())
+            if is_busy:
+                idle_since = None
+                continue
+
+            # Button returned to idle/enabled WITHOUT a new receipt (intermittent v1.2.39 glitch where
+            # 1st click fails with 'Máy chủ chưa nạp được...' and a 2nd click succeeds cleanly!)
+            if cur_btn is not None and cur_btn.is_enabled():
+                now_m = time.monotonic()
+                if idle_since is None:
+                    idle_since = now_m
+                    continue
+                has_err_banner = any(e in low for e in retryable_submit_errors)
+                idle_threshold = 3.0 if has_err_banner else 6.0
+                if (now_m - idle_since) >= idle_threshold:
+                    if submit_attempt < max_submit_attempts:
+                        submit_attempt += 1
+                        self.logger.warning(
+                            f"[Bước 8] Lần bấm Giao nộp {submit_attempt - 1} chưa ra biên nhận mới "
+                            f"(nút 'Giao nộp hồ sơ kê khai' đã bật lại) -> tự động bấm Giao nộp lại "
+                            f"lần {submit_attempt}/{max_submit_attempts}..."
+                        )
+                        _trigger_submit_click(cur_btn, submit_attempt, max_submit_attempts)
+                        idle_since = None
+                        deadline = max(deadline, time.monotonic() + self.config.sync_timeout_sec)
+                        continue
+                    # Exhausted all 3 submit clicks and still back at idle with error/no receipt -> fail fast cleanly!
+                    if has_err_banner or (now_m - idle_since) >= 12.0:
+                        raise AutomationError(
+                            f"Đã bấm 'Giao nộp hồ sơ kê khai' {max_submit_attempts}/{max_submit_attempts} lần "
+                            f"nhưng phần mềm vẫn không xác nhận giao nộp thành công (mã trước đó: '{prev_receipt}').",
+                            step=step,
+                            detail={"screen_excerpt": txt[:1200]},
+                        )
+
         if not succeeded:
             raise AutomationError(
                 f"Không xác nhận được mã biên nhận/tra cứu mới sau khi giao nộp (mã trước đó: '{prev_receipt}').",
                 step=step,
+                detail={"screen_excerpt": last_txt[:1200]},
             )
 
         self.logger.info(
