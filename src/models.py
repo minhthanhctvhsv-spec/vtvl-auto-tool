@@ -113,6 +113,7 @@ class RunConfig:
     headless_web: bool = False
     use_installed_chrome: bool = True
     continue_on_unit_error: bool = True
+    pipeline_parallel: bool = False
     use_secretary_account: bool = True
     # v2.1.0 hierarchy selector: 2 = 2 cấp (1 TK Bí thư + 1 TK Nhập liệu), 3 = 3 cấp (2 TK Bí thư + 1 TK Nhập liệu)
     hierarchy_levels: int = 2

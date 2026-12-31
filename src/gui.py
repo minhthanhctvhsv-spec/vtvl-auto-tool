@@ -678,10 +678,19 @@ class MainWindow(QMainWindow):
         self.ed_period.setMaximumWidth(360)
         sub_row.addWidget(self.ed_period)
 
+        self.chk_pipeline_parallel = QCheckBox("⚡ Tối ưu tốc độ")
+        self.chk_pipeline_parallel.setStyleSheet("QCheckBox { font-weight: bold; color: #831843; }")
+        self.chk_pipeline_parallel.setToolTip(
+            "Chạy dây chuyền 3 làn song song: Chrome A trả trước tối đa 1 đơn vị (N+1) + "
+            "App Desktop nhập liệu liên tục + Chrome B duyệt & đóng gói ngay khi nộp xong.\n"
+            "Khi bật, 2 trình duyệt Web tự chạy ẩn (1920×1080) để App Desktop giữ toàn màn hình "
+            "không bị tranh focus, và tự khóa chống trùng nếu 2 đơn vị chung 1 TK Bí thư."
+        )
         self.chk_continue_on_error = QCheckBox("Đơn vị lỗi → chuyển ĐV khác")
         self.chk_continue_on_error.setToolTip("Khi 1 đơn vị gặp lỗi sau đủ số lần thử lại, ghi báo cáo lỗi và tự động chuyển sang đơn vị kế tiếp.")
         self.chk_chrome = QCheckBox("Dùng Chrome cài sẵn")
         self.chk_headless = QCheckBox("Chạy ẩn Web")
+        sub_row.addWidget(self.chk_pipeline_parallel)
         sub_row.addWidget(self.chk_continue_on_error)
         sub_row.addWidget(self.chk_chrome)
         sub_row.addWidget(self.chk_headless)
@@ -1544,6 +1553,7 @@ class MainWindow(QMainWindow):
         self.chk_chrome.setChecked(self.config.use_installed_chrome)
         self.chk_headless.setChecked(self.config.headless_web)
         self.chk_continue_on_error.setChecked(self.config.continue_on_unit_error)
+        self.chk_pipeline_parallel.setChecked(bool(getattr(self.config, "pipeline_parallel", False)))
 
         self.ed_acc_excel.setText(self.config.account_excel_path)
         self.ed_excel_src_dir.setText(self.config.excel_source_dir)
@@ -1577,6 +1587,7 @@ class MainWindow(QMainWindow):
             headless_web=self.chk_headless.isChecked(),
             use_installed_chrome=self.chk_chrome.isChecked(),
             continue_on_unit_error=self.chk_continue_on_error.isChecked(),
+            pipeline_parallel=self.chk_pipeline_parallel.isChecked(),
             use_secretary_account=True,
             hierarchy_levels=self._hierarchy_levels,
             upper_secretary_line=self.ed_upper_secretary.text().strip(),
@@ -2864,6 +2875,7 @@ class MainWindow(QMainWindow):
         self.btn_tier_3.setEnabled(en)
         self.btn_src_folder.setEnabled(en)
         self.btn_src_excel.setEnabled(en)
+        self.chk_pipeline_parallel.setEnabled(en)
         self.ed_upper_secretary.setEnabled(en)
         self.ed_admin_user.setEnabled(en)
         self.ed_admin_pass.setEnabled(en)

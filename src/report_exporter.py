@@ -1,6 +1,7 @@
 """Report exporter creating BAO_CAO/ket_qua.xlsx, BAO_CAO/loi/, and screenshots layout."""
 import json
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -50,6 +51,7 @@ class ReportManager:
         self.state_file = self.root / "trang_thai.json"
         self.log_file = self.root / "nhat_ky_chay.log"
         self.excel_file = self.root / "ket_qua.xlsx"
+        self._lock = threading.RLock()
         self.ensure_directories()
 
     def ensure_directories(self) -> None:
@@ -71,40 +73,45 @@ class ReportManager:
         detail: Optional[Dict[str, Any]] = None,
         screenshot_path: str = "",
     ) -> Path:
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safe_code = "".join(c if c.isalnum() or c in "-_." else "_" for c in (unit_code or "SYSTEM"))
-        err_json = self.errors_dir / f"{safe_code}_{ts}.json"
-        err_txt = self.errors_dir / f"{safe_code}_{ts}.txt"
+        with self._lock:
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_code = "".join(c if c.isalnum() or c in "-_." else "_" for c in (unit_code or "SYSTEM"))
+            err_json = self.errors_dir / f"{safe_code}_{ts}.json"
+            err_txt = self.errors_dir / f"{safe_code}_{ts}.txt"
 
-        payload = {
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "unit_code": unit_code,
-            "step": step,
-            "error_message": error_message,
-            "screenshot_path": screenshot_path,
-            "detail": detail or {},
-        }
-        with open(err_json, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+            payload = {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "unit_code": unit_code,
+                "step": step,
+                "error_message": error_message,
+                "screenshot_path": screenshot_path,
+                "detail": detail or {},
+            }
+            with open(err_json, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
 
-        lines = [
-            f"Thời điểm: {payload['timestamp']}",
-            f"Mã đơn vị: {unit_code}",
-            f"Bước lỗi : {step}",
-            f"Nội dung : {error_message}",
-            f"Ảnh chụp : {screenshot_path or '(không có)'}",
-            "",
-        ]
-        if detail:
-            lines.append("Chi tiết:")
-            lines.append(json.dumps(detail, ensure_ascii=False, indent=2))
+            lines = [
+                f"Thời điểm: {payload['timestamp']}",
+                f"Mã đơn vị: {unit_code}",
+                f"Bước lỗi : {step}",
+                f"Nội dung : {error_message}",
+                f"Ảnh chụp : {screenshot_path or '(không có)'}",
+                "",
+            ]
+            if detail:
+                lines.append("Chi tiết:")
+                lines.append(json.dumps(detail, ensure_ascii=False, indent=2))
 
-        with open(err_txt, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines))
+            with open(err_txt, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
 
-        return err_json
+            return err_json
 
     def export_excel(self, states: List[UnitState]) -> Path:
+        with self._lock:
+            return self._export_excel_locked(states)
+
+    def _export_excel_locked(self, states: List[UnitState]) -> Path:
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = "Ket_Qua_Xu_Ly"

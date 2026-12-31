@@ -213,6 +213,17 @@ class StateManager:
             self.save()
             return st
 
+    def invalidate_steps(self, unit_code: str, step_values: set) -> List[str]:
+        """Thread-safely remove steps from completed_steps and persist immediately."""
+        with self._lock:
+            st = self._states[unit_code]
+            removed = [s for s in st.completed_steps if s in step_values]
+            if removed:
+                st.completed_steps = [s for s in st.completed_steps if s not in step_values]
+                st.updated_at = now_str()
+                self.save()
+            return removed
+
     def mark_unit_completed(self, unit_code: str, **updates) -> UnitState:
         with self._lock:
             st = self._states[unit_code]
