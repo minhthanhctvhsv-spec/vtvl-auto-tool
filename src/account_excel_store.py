@@ -22,7 +22,7 @@ import shutil
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -772,6 +772,10 @@ class AccountExcelStore:
         retry_failed: bool = False,
         filter_ward: Optional[str] = None,
         force_reset_existing_pwd: bool = False,
+        selected_row_indices: Optional[Sequence[int]] = None,
+        excluded_row_indices: Optional[Sequence[int]] = None,
+        force_rerun_completed: bool = False,
+        account_scope: str = "BOTH",
     ) -> Tuple[str, List[TempPwdTarget]]:
         """Build deduplicated list of accounts that ACTUALLY need a temp password reset on /nguoi-dung.
 
@@ -779,8 +783,21 @@ class AccountExcelStore:
           1. Scans BOTH column F (kekhai) AND TK bí thư (pheduyet) on every row!
           2. Deduplicates pheduyet by username so each commune is reset ONLY ONCE and
              never re-resets an account that already completed password change or already has a password!
+        v2.4.0: Supports row-level selection (`selected_row_indices` / `excluded_row_indices`),
+        `force_rerun_completed` (to re-run already-SUCCESS rows on demand), and `account_scope`
+        ('BOTH' | 'PHEDUYET_ONLY' | 'KEKHAI_ONLY').
         """
         resolved_sheet, rows = self.load_rows(sheet_name)
+        sel_set: Optional[Set[int]] = set(selected_row_indices) if selected_row_indices is not None else None
+        excl_set: Set[int] = set(excluded_row_indices or ())
+        if sel_set is not None:
+            rows = [r for r in rows if r.row_index in sel_set and r.row_index not in excl_set]
+        elif excl_set:
+            rows = [r for r in rows if r.row_index not in excl_set]
+
+        scope = (account_scope or "BOTH").strip().upper()
+        include_bt = use_secretary and scope in ("BOTH", "PHEDUYET_ONLY")
+        include_kk = scope in ("BOTH", "KEKHAI_ONLY")
         targets: List[TempPwdTarget] = []
 
         def _web_status_applies_to(row: AccountRow, acct_type: str) -> bool:
@@ -798,47 +815,43 @@ class AccountExcelStore:
             my_tag = f"[{acct_type}]"
             if other_tag in note_low and my_tag not in note_low:
                 return False
-            # Also check explicit username mention in web_note when available
             other_u = (row.pheduyet_username if acct_type == "kekhai" else row.kekhai_username).strip().casefold()
             my_u = (row.kekhai_username if acct_type == "kekhai" else row.pheduyet_username).strip().casefold()
             if other_u and other_u in note_low and (not my_u or my_u not in note_low):
                 return False
-            # If the OTHER account has no password yet and we are checking kekhai, don't let an unattributed
-            # generic NOT_FOUND/SKIPPED_INACTIVE on a shared row block kekhai if pheduyet also failed without tag
             if acct_type == "kekhai" and my_tag not in note_low and (not my_u or my_u not in note_low):
                 if row.pheduyet_username and not row.pheduyet_password and row.bt_bot_status not in DONE_PASSWORD_STATUSES:
                     return False
             return True
 
         # 1. Secretary (pheduyet) accounts — deduplicated across all rows sharing the same username
-        if use_secretary:
+        if include_bt:
             bt_groups: Dict[str, List[AccountRow]] = {}
             for row in rows:
                 if not row.pheduyet_username:
                     continue
-                if not self._ward_filter_matches(row.ward, filter_ward):
+                if sel_set is None and not self._ward_filter_matches(row.ward, filter_ward):
                     continue
                 bt_groups.setdefault(row.pheduyet_username.casefold(), []).append(row)
 
             for group in bt_groups.values():
-                # Skip if already changed password successfully on ANY sibling row
-                if any(r.bt_bot_status in DONE_PASSWORD_STATUSES for r in group):
-                    continue
-                # Skip if any sibling row already holds a non-empty pheduyet password (unless force)
-                if not force_reset_existing_pwd and any(r.pheduyet_password for r in group):
-                    continue
-                if retry_failed:
-                    if not any(
-                        (_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES)
-                        or r.bt_bot_status in RETRYABLE_PASSWORD_STATUSES
-                        for r in group
-                    ):
+                if not force_rerun_completed:
+                    if any(r.bt_bot_status in DONE_PASSWORD_STATUSES for r in group):
                         continue
-                else:
-                    if all(_web_status_applies_to(r, "pheduyet") and r.web_status in SKIP_TEMP_STATUSES for r in group):
+                    if not force_reset_existing_pwd and any(r.pheduyet_password for r in group):
                         continue
-                    if all(_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
-                        continue
+                    if retry_failed:
+                        if not any(
+                            (_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES)
+                            or r.bt_bot_status in RETRYABLE_PASSWORD_STATUSES
+                            for r in group
+                        ):
+                            continue
+                    else:
+                        if all(_web_status_applies_to(r, "pheduyet") and r.web_status in SKIP_TEMP_STATUSES for r in group):
+                            continue
+                        if all(_web_status_applies_to(r, "pheduyet") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
+                            continue
                 first = group[0]
                 targets.append(
                     TempPwdTarget(
@@ -852,42 +865,44 @@ class AccountExcelStore:
                 )
 
         # 2. Data-entry (kekhai) accounts — one per row (deduped defensively if duplicate username exists)
-        kk_groups: Dict[str, List[AccountRow]] = {}
-        for row in rows:
-            if not row.kekhai_username:
-                continue
-            if not self._ward_filter_matches(row.ward, filter_ward):
-                continue
-            kk_groups.setdefault(row.kekhai_username.casefold(), []).append(row)
+        if include_kk:
+            kk_groups: Dict[str, List[AccountRow]] = {}
+            for row in rows:
+                if not row.kekhai_username:
+                    continue
+                if sel_set is None and not self._ward_filter_matches(row.ward, filter_ward):
+                    continue
+                kk_groups.setdefault(row.kekhai_username.casefold(), []).append(row)
 
-        for group in kk_groups.values():
-            if any(r.bot_status in DONE_PASSWORD_STATUSES for r in group):
-                continue
-            if not force_reset_existing_pwd and any(r.kekhai_password for r in group):
-                continue
-            if retry_failed:
-                if not any(
-                    (_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES)
-                    or r.bot_status in RETRYABLE_PASSWORD_STATUSES
-                    for r in group
-                ):
-                    continue
-            else:
-                if all(_web_status_applies_to(r, "kekhai") and r.web_status in SKIP_TEMP_STATUSES for r in group):
-                    continue
-                if all(_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
-                    continue
-            first = group[0]
-            targets.append(
-                TempPwdTarget(
-                    username=first.kekhai_username,
-                    account_type="kekhai",
-                    row_indices=[r.row_index for r in group],
-                    ward=first.ward,
-                    unit_name=first.unit_name,
-                    sheet_name=resolved_sheet,
+            for group in kk_groups.values():
+                if not force_rerun_completed:
+                    if any(r.bot_status in DONE_PASSWORD_STATUSES for r in group):
+                        continue
+                    if not force_reset_existing_pwd and any(r.kekhai_password for r in group):
+                        continue
+                    if retry_failed:
+                        if not any(
+                            (_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES)
+                            or r.bot_status in RETRYABLE_PASSWORD_STATUSES
+                            for r in group
+                        ):
+                            continue
+                    else:
+                        if all(_web_status_applies_to(r, "kekhai") and r.web_status in SKIP_TEMP_STATUSES for r in group):
+                            continue
+                        if all(_web_status_applies_to(r, "kekhai") and r.web_status in RETRYABLE_TEMP_STATUSES for r in group):
+                            continue
+                first = group[0]
+                targets.append(
+                    TempPwdTarget(
+                        username=first.kekhai_username,
+                        account_type="kekhai",
+                        row_indices=[r.row_index for r in group],
+                        ward=first.ward,
+                        unit_name=first.unit_name,
+                        sheet_name=resolved_sheet,
+                    )
                 )
-            )
 
         return resolved_sheet, targets
 
@@ -897,6 +912,9 @@ class AccountExcelStore:
         sheet_name: Optional[str] = None,
         retry_failed: bool = False,
         filter_ward: Optional[str] = None,
+        selected_row_indices: Optional[Sequence[int]] = None,
+        excluded_row_indices: Optional[Sequence[int]] = None,
+        force_rerun_completed: bool = False,
     ) -> Tuple[str, List[PasswordChangeAccount]]:
         """Return accounts ready for password change ('pheduyet' deduplicated by commune; 'kekhai' per unit)."""
         acct = account_type.strip().lower()
@@ -904,29 +922,36 @@ class AccountExcelStore:
             raise ValueError(f"Unsupported account_type: {account_type!r}")
 
         resolved_sheet, rows = self.load_rows(sheet_name)
+        sel_set: Optional[Set[int]] = set(selected_row_indices) if selected_row_indices is not None else None
+        excl_set: Set[int] = set(excluded_row_indices or ())
+        if sel_set is not None:
+            rows = [r for r in rows if r.row_index in sel_set and r.row_index not in excl_set]
+        elif excl_set:
+            rows = [r for r in rows if r.row_index not in excl_set]
+
         groups: Dict[str, List[AccountRow]] = {}
         for row in rows:
             u = row.pheduyet_username if acct == "pheduyet" else row.kekhai_username
             if not u:
                 continue
-            if not self._ward_filter_matches(row.ward, filter_ward):
+            if sel_set is None and not self._ward_filter_matches(row.ward, filter_ward):
                 continue
             groups.setdefault(u.casefold(), []).append(row)
 
         result: List[PasswordChangeAccount] = []
         for group in groups.values():
             statuses = [r.bt_bot_status if acct == "pheduyet" else r.bot_status for r in group]
-            if any(st in DONE_PASSWORD_STATUSES for st in statuses):
-                continue
-
-            if retry_failed:
-                if not any(st in RETRYABLE_PASSWORD_STATUSES for st in statuses):
-                    continue
-            else:
-                if all(st in RETRYABLE_PASSWORD_STATUSES for st in statuses) and any(statuses):
+            if not force_rerun_completed:
+                if any(st in DONE_PASSWORD_STATUSES for st in statuses):
                     continue
 
-            # Prefer sibling row with non-empty current password & target new password
+                if retry_failed:
+                    if not any(st in RETRYABLE_PASSWORD_STATUSES for st in statuses):
+                        continue
+                else:
+                    if all(st in RETRYABLE_PASSWORD_STATUSES for st in statuses) and any(statuses):
+                        continue
+
             if acct == "pheduyet":
                 with_pwd = [r for r in group if r.pheduyet_password]
                 chosen = with_pwd[0] if with_pwd else group[0]
@@ -954,6 +979,133 @@ class AccountExcelStore:
                 )
             )
         return resolved_sheet, result
+
+    def reset_rows_for_rerun(
+        self,
+        row_indices: Sequence[int],
+        scope: str = "BOTH",
+        clear_temp_pwd: bool = True,
+        sheet_name: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> int:
+        """Clear old status (and optionally old temp password) on ONLY selected Excel rows so they can be re-run cleanly."""
+        rows_clean = sorted({int(r) for r in row_indices if int(r) >= 2})
+        if not rows_clean or dry_run:
+            return len(rows_clean)
+
+        sc = (scope or "BOTH").strip().upper()
+        reset_bt = sc in ("BOTH", "PHEDUYET_ONLY")
+        reset_kk = sc in ("BOTH", "KEKHAI_ONLY")
+
+        target_sheet, _header_row, col_map = self.ensure_output_columns(sheet_name, dry_run=False)
+        self._ensure_backup()
+        wb = load_workbook(self.excel_path, data_only=False)
+        try:
+            ws = wb[target_sheet]
+            for r in rows_clean:
+                if reset_kk:
+                    for key in ("bot_status", "bot_applied_password", "bot_error_note", "bot_timestamp"):
+                        if key in col_map:
+                            _set_cell_safe(ws, r, col_map[key], "")
+                    if clear_temp_pwd and "kekhai_password" in col_map:
+                        _set_cell_safe(ws, r, col_map["kekhai_password"], "", force_text=True)
+                if reset_bt:
+                    for key in ("bt_bot_status", "bt_bot_applied_password", "bt_bot_error_note", "bt_bot_timestamp"):
+                        if key in col_map:
+                            _set_cell_safe(ws, r, col_map[key], "")
+                    if clear_temp_pwd and "pheduyet_password" in col_map:
+                        _set_cell_safe(ws, r, col_map["pheduyet_password"], "", force_text=True)
+                if clear_temp_pwd:
+                    for key in ("web_status", "web_note", "web_timestamp"):
+                        if key in col_map:
+                            _set_cell_safe(ws, r, col_map[key], "")
+            self._save_workbook_atomic(wb)
+        finally:
+            wb.close()
+
+        self._logger.info(
+            "Đã đặt lại trạng thái cho %d dòng chọn (%s | phạm vi=%s | xóa MK cũ=%s).",
+            len(rows_clean),
+            rows_clean[:10],
+            sc,
+            clear_temp_pwd,
+        )
+        return len(rows_clean)
+
+    def update_credentials_by_doc_code(
+        self,
+        doc_code: str,
+        pheduyet_username: str = "",
+        pheduyet_password: str = "",
+        kekhai_username: str = "",
+        kekhai_password: str = "",
+        sheet_name: Optional[str] = None,
+    ) -> int:
+        """Reverse-sync manually entered credentials back into Account Excel for matching `doc_code`.
+
+        If `pheduyet_username` & `pheduyet_password` are given, also updates sibling rows sharing that
+        same commune secretary username so the whole commune stays consistent.
+        Returns total number of updated rows (0 if `doc_code` is not found in the workbook).
+        """
+        code_cf = (doc_code or "").strip().casefold()
+        if not code_cf:
+            return 0
+
+        target_sheet, header_row, col_map = self.ensure_output_columns(sheet_name, dry_run=False)
+        if "doc_code" not in col_map:
+            return 0
+
+        wb = load_workbook(self.excel_path, data_only=False)
+        updated_rows: Set[int] = set()
+        try:
+            ws = wb[target_sheet]
+            data_start = header_row + 1
+            code_col = col_map["doc_code"]
+            matched_rows = [
+                r for r in range(data_start, (ws.max_row or 0) + 1)
+                if _cell_str(ws.cell(row=r, column=code_col).value).casefold() == code_cf
+            ]
+            if not matched_rows:
+                return 0
+
+            self._ensure_backup()
+            for r in matched_rows:
+                if kekhai_username and "kekhai_username" in col_map:
+                    _set_cell_safe(ws, r, col_map["kekhai_username"], kekhai_username.strip(), force_text=True)
+                if kekhai_password and "kekhai_password" in col_map:
+                    _set_cell_safe(ws, r, col_map["kekhai_password"], kekhai_password.strip(), force_text=True)
+                    if "bot_applied_password" in col_map and _cell_str(ws.cell(row=r, column=col_map["bot_applied_password"]).value):
+                        _set_cell_safe(ws, r, col_map["bot_applied_password"], kekhai_password.strip(), force_text=True)
+                if pheduyet_username and "pheduyet_username" in col_map:
+                    _set_cell_safe(ws, r, col_map["pheduyet_username"], pheduyet_username.strip(), force_text=True)
+                if pheduyet_password and "pheduyet_password" in col_map:
+                    _set_cell_safe(ws, r, col_map["pheduyet_password"], pheduyet_password.strip(), force_text=True)
+                    if "bt_bot_applied_password" in col_map and _cell_str(ws.cell(row=r, column=col_map["bt_bot_applied_password"]).value):
+                        _set_cell_safe(ws, r, col_map["bt_bot_applied_password"], pheduyet_password.strip(), force_text=True)
+                updated_rows.add(r)
+
+            # Propagate updated commune secretary password to sibling rows sharing the same pheduyet_username
+            if pheduyet_username and pheduyet_password and "pheduyet_username" in col_map and "pheduyet_password" in col_map:
+                bt_u_cf = pheduyet_username.strip().casefold()
+                bt_col = col_map["pheduyet_username"]
+                for r in range(data_start, (ws.max_row or 0) + 1):
+                    if _cell_str(ws.cell(row=r, column=bt_col).value).casefold() == bt_u_cf:
+                        _set_cell_safe(ws, r, col_map["pheduyet_password"], pheduyet_password.strip(), force_text=True)
+                        if "bt_bot_applied_password" in col_map and _cell_str(ws.cell(row=r, column=col_map["bt_bot_applied_password"]).value):
+                            _set_cell_safe(ws, r, col_map["bt_bot_applied_password"], pheduyet_password.strip(), force_text=True)
+                        updated_rows.add(r)
+
+            self._save_workbook_atomic(wb)
+        finally:
+            wb.close()
+
+        self._logger.info(
+            "Đã đồng bộ ngược TK/MK cho mã '%s' vào '%s' (%d dòng).",
+            doc_code,
+            self.excel_path.name,
+            len(updated_rows),
+        )
+        return len(updated_rows)
 
     def sync_existing_commune_passwords(self, sheet_name: Optional[str] = None, dry_run: bool = False) -> int:
         """Propagate already-completed commune pheduyet passwords & status down to any newly added sibling rows."""

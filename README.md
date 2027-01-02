@@ -1,28 +1,32 @@
-# VTVL Auto Tool v2.3.2 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
+# VTVL Auto Tool v2.4.0 — Tự động hóa toàn trình xử lý hồ sơ kê khai VTVL trên Windows
 
-Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sheets**) tích hợp **3 chế độ hoạt động** trên cùng một giao diện:
+Công cụ Windows độc lập (100% Excel cục bộ, **không cần Google Sheets**, **không cần AI đám mây**) với giao diện **Sidebar hồng pastel** gọn gàng, tích hợp **4 quy trình khép kín**:
 
-1. **Chế độ 1 — Lấy & đổi TK/MK**:
+0. **📦 0. Chuẩn hóa thô (100% Offline, không AI)**:
+   - Nhận trực tiếp 1 hoặc nhiều file nén `.zip` (hỗ trợ cả ZIP lồng ZIP & đường dẫn dài `>260` ký tự của Windows `MAX_PATH`) và/hoặc thư mục thô bất kỳ (kể cả chứa `.docx`, `.pdf`, file phụ không chuẩn).
+   - Lọc nghiêm ngặt theo cấu trúc **10 sheet VTVL bắt buộc** (chỉ đọc — không bao giờ làm hỏng file gốc), tách riêng file phụ sang thẻ *"File phụ đã loại"*.
+   - Tự động đối chiếu mã hóa **SHA-256**: bản sao giống hệt tự gộp về 1; mã trùng nhưng khác nội dung báo **ĐỎ (`Trùng khác nội dung`)** và chặn xuất cho đến khi người dùng tick chọn đúng 1 bản.
+   - Tự khôi phục dấu tiếng Việt chuẩn cho đủ **126 xã/phường TP Hà Nội** (Nghị quyết 1656/2025) và hỗ trợ tiếng Việt có dấu trên toàn quốc; cho sửa trực tiếp `Mã hồ sơ`, `Xã/phường`, `Đơn vị` ngay trên bảng.
+   - Xuất nguyên bản từng byte (kiểm chứng lại SHA-256 từng file!) ra `EXCEL_KE_KHAI/` + `DS_TaiKhoan_Chuan.xlsx` và tự điền sẵn đường dẫn sang các bước sau.
+
+1. **🔑 1. Đổi TK/MK**:
    - Đọc/ghi trực tiếp file Excel cục bộ (`.xlsx`, hỗ trợ cả mẫu gọn mới `A:U` và file `VTVL_Sheet_Mau.xlsx` `A:AA` cũ).
-   - Lấy MK tạm qua Chrome Quản trị Debug (`127.0.0.1:9222`), lưu an toàn trước khi đóng popup (*persist-before-close*), tự gom trùng `TK bí thư` theo xã để chỉ reset 1 lần.
-   - Đổi MK **TK Bí thư (`pheduyet`)** qua trình duyệt **Web ẩn danh cô lập** và đổi MK **TK Nhập liệu (`kekhai`)** trên **Desktop App (`vtvl-desktop.exe`)** (tự đăng xuất ngay sau khi đổi xong từng tài khoản).
-   - Tự xoay hậu tố `!, &, $, #` khi gặp lỗi *trùng 5 mật khẩu gần nhất* và **cập nhật trực tiếp mật khẩu thực tế vào file Excel** (đồng bộ cả `MK đơn vị` / `MK bí thư` lẫn `Bot_Applied_Password` / `BT_Bot_Applied_Password`, lan truyền đủ cho mọi dòng cùng xã).
-   - Kèm 2 tiện ích phụ: **`Tự dò TK (F/K)`** và **`Lấy Mã cơ quan (/to-chuc)`**.
-2. **Chế độ 2 — Nhập liệu** (hỗ trợ **2 cấp** và **3 cấp**, chọn trực tiếp **2 nguồn đầu vào**):
-   - **Nguồn `Thư mục DU_LIEU chuẩn`**: đọc các thư mục con gồm 1 `thong_tin.txt` + 1 file `.xlsx` kê khai.
-   - **Nguồn `Excel TK/MK + Thư mục file kê khai`**: chọn trực tiếp **File Excel TK/MK** (đã có mật khẩu) + **Thư mục chứa các file kê khai lộn xộn** (kèm 1 dòng `TK Bí thư Cấp trên` nếu chạy 3 cấp) → bấm **`① Ghép & Kiểm tra`** để tự ghép vào thư mục ghép tạm `DU_LIEU_GHEP` (tách biệt với `DU_LIEU` gốc) và nạp thẳng hàng đợi Nhập liệu (**không chạy bước Lấy/Đổi mật khẩu**).
-   - **Loại 2 cấp (`1 Bí thư` — mặc định)**: `thong_tin.txt` gồm **3 dòng** (`TK_bi_thu | MK`, `TK_nhap_lieu | MK`, `Ma_don_vi`). Chạy tuần tự 10 bước: kiểm tra đầu vào → trả hồ sơ trên Web → đăng nhập & đồng bộ Desktop App → xóa dữ liệu cũ theo thứ tự ngược 11 biểu → nạp Excel & kết chuyển → kiểm tra dữ liệu → giao nộp ghi biên nhận → phê duyệt trên Web → đóng gói độc lập 2 nhóm (`HĐND + UBND xã` và `Đảng ủy + MTTQ xã`).
-   - **Loại 3 cấp (`2 Bí thư`)**: `thong_tin.txt` gồm **4 dòng** (`TK_bi_thu_cap_tren | MK`, `TK_bi_thu_cap_duoi | MK`, `TK_nhap_lieu | MK`, `Ma_don_vi`). Thêm **Bước 2A** đăng nhập TK Bí thư Cấp trên (Tỉnh) để trả hồ sơ/gói xuống cấp dưới (tự đóng trình duyệt cô lập phiên trước khi vào Bước 2B), sau đó chạy y hệt quy trình rút gọn 2 cấp ở TK Bí thư Cấp dưới và kết thúc sau Bước 10 (duyệt & đóng gói gửi lên cấp trên).
-   - Hỗ trợ **`⚡ Tối ưu tốc độ`** (chạy dây chuyền **3 làn song song**: Chrome A trả trước tối đa 1 đơn vị `N+1` ẩn `1920×1080` + App Desktop nhập liệu liên tục + Chrome B duyệt & đóng gói ẩn `1920×1080`, tự khóa chống trùng nếu 2 đơn vị cùng 1 TK Bí thư), chạy lại tối đa 3 lần khi lỗi rồi chuyển đơn vị kế tiếp, chạy đơn vị đang chọn (kèm chọn bước chạy tiếp), xóa khỏi hàng đợi, quét thêm thư mục mới trong khi đang chạy.
-3. **Chế độ 3 — Toàn trình**:
-   - Chạy liền mạch 3 pha: **Pha 1–2 (Lấy & đổi TK/MK)** → **Tự đối soát & ghép thư mục Excel kê khai lộn xộn theo Mã hồ sơ (`CP-...`, `QH-...`, `MT-...`, `Đ-...`) vào `DU_LIEU/`** → **Pha 3 (Nhập liệu tuần tự)**.
-   - Xuất báo cáo đối soát chi tiết (*Khớp / Thiếu file / Trùng ≥2 file / Thiếu Mã-TK-MK / File dư*) tại `BAO_CAO/doi_soat_ghep_file.xlsx`, không bao giờ chọn bừa khi trùng file.
+   - Lấy MK tạm qua Chrome Quản trị Debug (`127.0.0.1:9222`), lưu an toàn trước khi đóng popup (*persist-before-close*), đổi MK Bí thư qua Web ẩn danh cô lập và đổi MK Nhập liệu trên Desktop App (`vtvl-desktop.exe`).
+   - **Mới ở v2.4.0**: Nút **`▷ Chạy dòng chọn`** (hỗ trợ chạy lại cả những dòng đã `SUCCESS` với hộp thoại chọn phạm vi: *Toàn bộ / Chỉ TK Bí thư / Chỉ TK Nhập liệu / Chỉ Đổi MK từ MK hiện có / Chỉ Tự dò TK*) và nút **`✕ Bỏ dòng chọn`** (bỏ tạm khỏi lượt chạy, không xóa file Excel gốc) cùng menu chuột phải đầy đủ.
 
-## An toàn & Bảo mật
+2. **📋 2. Nhập liệu** (hỗ trợ **2 cấp**, **3 cấp**, 2 nguồn đầu vào & **`⚡ Tối ưu tốc độ`** 3 làn song song):
+   - Chọn nguồn `📁 DU_LIEU` (thư mục con chuẩn `thong_tin.txt` 3/4 dòng + 1 `.xlsx`) hoặc `📊 Excel TK/MK` (ghép tự động vào thư mục tạm `DU_LIEU_GHEP`, tự lọc bỏ file Excel phụ trùng mã khi ghép).
+   - **Mới ở v2.4.0**: Nút **`+ Thêm thủ công`** (và chuột phải **`✏ Sửa TK/MK thủ công`**) cho phép nhập trực tiếp Mã hồ sơ + TK/MK Bí thư + TK/MK Nhập liệu ngay trên giao diện — chọn file `.xlsx` hoặc để trống để tool tự quét đúng 1 file 10 biểu khớp mã, hỗ trợ đồng bộ ngược TK/MK vào file Excel tài khoản.
+   - Hỗ trợ **`⚡ Tối ưu tốc độ`** (3 làn song song: Chrome A trả trước tối đa 1 đơn vị `N+1` || App Desktop nhập liệu liên tục || Chrome B duyệt & đóng gói, tự khóa chống trùng khi chung 1 TK Bí thư).
 
-- Toàn bộ mật khẩu được che (`***REDACTED***` / `<SET len=N>`) trong log và xóa sạch clipboard ngay sau khi dùng.
-- Tự tạo bản sao lưu `*_backup_*.xlsx` trước khi ghi và ép định dạng text `@` (`data_type='s'`) để mật khẩu bắt đầu bằng `=`, `+`, `-` không biến thành công thức Excel.
-- Có nút **Cập nhật** tự kiểm tra & tải bản mới từ GitHub Releases: **chặn cập nhật khi đang có tiến trình chạy**, sau khi tải xong sẽ **tự động đóng phần mềm**, chờ tiến trình cũ tắt hoàn toàn mới cài bản mới rồi **tự khởi động mở lại phiên bản mới** (giữ nguyên 100% `DU_LIEU/`, `BAO_CAO/`, `config.json` và `.chrome-debug-profile/`).
+3. **🚀 3. Toàn trình**:
+   - Chạy liền mạch **Pha 1–2 (Lấy & đổi TK/MK)** → **Pha 2.5 (Đối soát & ghép file)** → **Pha 3 (Nhập liệu, duyệt & đóng gói)**.
+
+## Giao diện, An toàn & Cập nhật tự động (Chuẩn SSL Windows)
+
+- **Giao diện Sidebar hồng pastel (v2.4.0)**: 1 thanh điều hướng trái gọn gàng, mọi cài đặt phụ đưa vào hộp thoại **`⚙ Cài đặt`** (2 thẻ), nhật ký trực tiếp có nút **`▾ Thu gọn / ▸ Mở rộng`**, nút **`■ DỪNG KHẨN CẤP`** ghim cố định góc trên phải.
+- **Sửa dứt điểm lỗi SSL khi bấm `↻ Cập nhật` (v2.4.0)**: Đóng gói sẵn bộ chứng chỉ gốc chuẩn **`certifi/cacert.pem`** trong file `.exe`, kết hợp kho chứng chỉ `ROOT/CA` của Windows và cơ chế dự phòng **Windows WinHTTP/Schannel TLS 1.2** (luôn xác thực chứng chỉ nghiêm ngặt, tuyệt đối không tắt kiểm tra SSL).
+- Toàn bộ mật khẩu được che (`***REDACTED***` / `<SET len=N>`) trong log và ép định dạng text `@` khi ghi Excel.
 
 ## Chạy từ mã nguồn
 

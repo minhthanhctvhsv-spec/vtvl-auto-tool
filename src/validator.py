@@ -1,4 +1,5 @@
 """Strict pre-flight and Step 1 input/Excel validator (read-only, never modifies Excel)."""
+import io
 import re
 import unicodedata
 from pathlib import Path
@@ -448,152 +449,207 @@ def parse_merged_info_file(
     return None, sec_creds, unit_creds, unit_code
 
 
-def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
-    """Read-only inspection of workbook sheets, unit name (A1!C3+), and period (A1!E3+)."""
+def has_all_required_sheets(xlsx_path: Path) -> Tuple[bool, List[str], List[str]]:
+    """Fast read-only check whether an .xlsx file contains all 10 REQUIRED_EXCEL_SHEETS.
+
+    Returns `(has_all, present_required_sheets, missing_required_sheets)`.
+    Never modifies the file.
+    """
     wb = None
     try:
         wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
-        sheet_names = list(wb.sheetnames)
+        names = list(wb.sheetnames)
+        present = [s for s in REQUIRED_EXCEL_SHEETS if s in names]
+        missing = [s for s in REQUIRED_EXCEL_SHEETS if s not in names]
+        return len(missing) == 0, present, missing
+    except Exception:
+        return False, [], list(REQUIRED_EXCEL_SHEETS)
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
 
-        missing = [s for s in REQUIRED_EXCEL_SHEETS if s not in sheet_names]
-        if missing:
+
+def has_all_required_sheets_bytes(raw_bytes: bytes) -> Tuple[bool, List[str], List[str]]:
+    """Fast in-memory read-only check whether .xlsx bytes contain all 10 REQUIRED_EXCEL_SHEETS."""
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        names = list(wb.sheetnames)
+        present = [s for s in REQUIRED_EXCEL_SHEETS if s in names]
+        missing = [s for s in REQUIRED_EXCEL_SHEETS if s not in names]
+        return len(missing) == 0, present, missing
+    except Exception:
+        return False, [], list(REQUIRED_EXCEL_SHEETS)
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+
+def _inspect_loaded_workbook(wb, file_path_str: str, file_name: str) -> ExcelMetadata:
+    """Shared read-only inspection of an already-opened openpyxl workbook (sheets, A1!C3+, A1!E3+, D2)."""
+    sheet_names = list(wb.sheetnames)
+    fake_path = Path(file_name)
+
+    missing = [s for s in REQUIRED_EXCEL_SHEETS if s not in sheet_names]
+    if missing:
+        raise ValueError(
+            f"File Excel '{file_name}' thiếu {len(missing)} sheet bắt buộc: {', '.join(missing)}"
+        )
+
+    ws_a1 = wb["1. A1_NhiemVu"]
+    unit_names_found: List[str] = []
+    periods_found: List[str] = []
+    a1_rows = 0
+
+    for _row_idx, row in enumerate(ws_a1.iter_rows(min_row=3, max_col=7, values_only=True), start=3):
+        col_a = str(row[0]).strip() if row and len(row) > 0 and row[0] is not None else ""
+        col_c = str(row[2]).strip() if row and len(row) > 2 and row[2] is not None else ""
+        col_e = str(row[4]).strip() if row and len(row) > 4 and row[4] is not None else ""
+
+        if not col_a and not col_c and not col_e:
+            continue
+
+        a1_rows += 1
+        if col_c:
+            unit_names_found.append(col_c)
+        if col_e:
+            periods_found.append(col_e)
+
+    if a1_rows == 0:
+        raise ValueError(f"Sheet '1. A1_NhiemVu' trong '{file_name}' không có dòng dữ liệu nào (từ hàng 3).")
+
+    fallback_name = extract_unit_name_from_filename(fake_path)
+    if not unit_names_found:
+        if not fallback_name:
             raise ValueError(
-                f"File Excel '{xlsx_path.name}' thiếu {len(missing)} sheet bắt buộc: {', '.join(missing)}"
+                f"Không tìm thấy tên đơn vị ở cột C (từ C3) trong sheet '1. A1_NhiemVu' "
+                f"và không đọc được tên đơn vị từ tên file '{file_name}'."
             )
+        primary_unit_name = fallback_name
+    else:
+        unique_raw = list(dict.fromkeys(unit_names_found))
+        is_mttq_workbook = (
+            "MT-" in fake_path.stem.upper()
+            or "mat_tran" in strip_vietnamese_accents(fake_path.stem).lower()
+            or any("mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n) for n in unique_raw)
+        )
+        concrete_names = [n for n in unique_raw if not is_generic_or_internal_subunit_name(n)]
 
-        ws_a1 = wb["1. A1_NhiemVu"]
-        unit_names_found: List[str] = []
-        periods_found: List[str] = []
-        a1_rows = 0
-
-        for row_idx, row in enumerate(ws_a1.iter_rows(min_row=3, max_col=7, values_only=True), start=3):
-            col_a = str(row[0]).strip() if row and len(row) > 0 and row[0] is not None else ""
-            col_c = str(row[2]).strip() if row and len(row) > 2 and row[2] is not None else ""
-            col_e = str(row[4]).strip() if row and len(row) > 4 and row[4] is not None else ""
-
-            if not col_a and not col_c and not col_e:
-                continue
-
-            a1_rows += 1
-            if col_c:
-                unit_names_found.append(col_c)
-            if col_e:
-                periods_found.append(col_e)
-
-        if a1_rows == 0:
-            raise ValueError(f"Sheet '1. A1_NhiemVu' trong '{xlsx_path.name}' không có dòng dữ liệu nào (từ hàng 3).")
-
-        fallback_name = extract_unit_name_from_filename(xlsx_path)
-        if not unit_names_found:
-            if not fallback_name:
-                raise ValueError(
-                    f"Không tìm thấy tên đơn vị ở cột C (từ C3) trong sheet '1. A1_NhiemVu' "
-                    f"và không đọc được tên đơn vị từ tên file '{xlsx_path.name}'."
-                )
-            primary_unit_name = fallback_name
-        else:
-            # Separate concrete agency names from internal sub-boards / generic city-wide template names
-            # (e.g., 'Ban Kinh tế - Ngân sách', 'Ban Văn hóa - Xã hội', 'HĐND cấp xã (các xã, phường TP Hà Nội)').
-            unique_raw = list(dict.fromkeys(unit_names_found))
-            is_mttq_workbook = (
-                "MT-" in xlsx_path.stem.upper()
-                or "mat_tran" in strip_vietnamese_accents(xlsx_path.stem).lower()
-                or any("mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n) for n in unique_raw)
-            )
-            concrete_names = [n for n in unique_raw if not is_generic_or_internal_subunit_name(n)]
-
-            if is_mttq_workbook and concrete_names:
-                # For MTTQ workbooks: constituent mass organizations (Đoàn TNCS, Hội LHPN, Hội Nông dân,
-                # Hội CCB, Công đoàn, Hội Chữ thập đỏ, Hội NCT...) belong under the SAME commune's MTTQ!
-                # Safety guard: NEVER allow two DIFFERENT explicit localities to mix in one workbook!
-                non_member = [n for n in concrete_names if not is_mttq_member_org_label(n)]
-                if not non_member:
-                    explicit_locs = []
-                    for n in concrete_names:
-                        for loc in extract_explicit_localities(n):
-                            if loc not in explicit_locs:
-                                explicit_locs.append(loc)
-                    if len(explicit_locs) > 1:
-                        raise ValueError(
-                            f"Sheet '1. A1_NhiemVu' cột C trộn lẫn nhiều xã/phường khác nhau: {', '.join(explicit_locs[:3])}"
-                        )
-                    # Prefer explicit MTTQ umbrella name if present, else clean filename locality name
-                    mttq_umbrella = [
-                        n for n in concrete_names
-                        if "mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n)
-                    ]
-                    if mttq_umbrella and fallback_name:
-                        fn_match = [n for n in mttq_umbrella if unit_names_match(n, fallback_name)]
-                        primary_unit_name = (
-                            max(fn_match, key=lambda s: len(s)) if fn_match else mttq_umbrella[0]
-                        )
-                    elif mttq_umbrella:
-                        primary_unit_name = max(mttq_umbrella, key=lambda s: len(s))
-                    else:
-                        primary_unit_name = fallback_name or concrete_names[0]
+        if is_mttq_workbook and concrete_names:
+            non_member = [n for n in concrete_names if not is_mttq_member_org_label(n)]
+            if not non_member:
+                explicit_locs = []
+                for n in concrete_names:
+                    for loc in extract_explicit_localities(n):
+                        if loc not in explicit_locs:
+                            explicit_locs.append(loc)
+                if len(explicit_locs) > 1:
+                    raise ValueError(
+                        f"Sheet '1. A1_NhiemVu' cột C trộn lẫn nhiều xã/phường khác nhau: {', '.join(explicit_locs[:3])}"
+                    )
+                mttq_umbrella = [
+                    n for n in concrete_names
+                    if "mặt trận tổ quốc" in normalize_vn_tone_and_abbrevs(n)
+                ]
+                if mttq_umbrella and fallback_name:
+                    fn_match = [n for n in mttq_umbrella if unit_names_match(n, fallback_name)]
+                    primary_unit_name = (
+                        max(fn_match, key=lambda s: len(s)) if fn_match else mttq_umbrella[0]
+                    )
+                elif mttq_umbrella:
+                    primary_unit_name = max(mttq_umbrella, key=lambda s: len(s))
                 else:
-                    # Contains non-MTTQ names -> run standard strict mismatch check
-                    anchor = min(concrete_names, key=lambda s: len(_canonical_ascii_tokens(s)))
-                    mismatched = [n for n in concrete_names if not unit_names_match(anchor, n)]
-                    if mismatched:
-                        raise ValueError(
-                            f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(concrete_names[:3])}"
-                        )
-                    primary_unit_name = anchor
-            elif not concrete_names:
-                # All column-C cells used generic template / internal sub-unit labels -> prefer exact
-                # locality unit name extracted from the filename (e.g. 'Hoi dong nhan dan xa Gia Lam')!
-                primary_unit_name = fallback_name or unique_raw[0]
+                    primary_unit_name = fallback_name or concrete_names[0]
             else:
-                # Ensure all concrete agency names belong to the SAME unit (never silently mix 2 units!)
                 anchor = min(concrete_names, key=lambda s: len(_canonical_ascii_tokens(s)))
                 mismatched = [n for n in concrete_names if not unit_names_match(anchor, n)]
                 if mismatched:
                     raise ValueError(
                         f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(concrete_names[:3])}"
                     )
-                # Prefer a concrete name that matches the filename if multiple variants exist
-                if fallback_name:
-                    fn_matching = [n for n in concrete_names if unit_names_match(n, fallback_name)]
-                    primary_unit_name = (
-                        min(fn_matching, key=lambda s: len(_canonical_ascii_tokens(s)))
-                        if fn_matching
-                        else anchor
-                    )
-                else:
-                    primary_unit_name = anchor
+                primary_unit_name = anchor
+        elif not concrete_names:
+            primary_unit_name = fallback_name or unique_raw[0]
+        else:
+            anchor = min(concrete_names, key=lambda s: len(_canonical_ascii_tokens(s)))
+            mismatched = [n for n in concrete_names if not unit_names_match(anchor, n)]
+            if mismatched:
+                raise ValueError(
+                    f"Sheet '1. A1_NhiemVu' cột C có nhiều tên đơn vị khác nhau: {', '.join(concrete_names[:3])}"
+                )
+            if fallback_name:
+                fn_matching = [n for n in concrete_names if unit_names_match(n, fallback_name)]
+                primary_unit_name = (
+                    min(fn_matching, key=lambda s: len(_canonical_ascii_tokens(s)))
+                    if fn_matching
+                    else anchor
+                )
+            else:
+                primary_unit_name = anchor
 
-        primary_period = periods_found[0] if periods_found else ""
-        if not primary_period:
-            raise ValueError(
-                f"Không tìm thấy Kỳ kê khai ở cột E (từ E3) trong sheet '1. A1_NhiemVu' của '{xlsx_path.name}'."
-            )
-
-        distinct_periods = {extract_period_range(p) for p in periods_found}
-        if len(distinct_periods) > 1:
-            unique_p = list(dict.fromkeys(periods_found))[:3]
-            raise ValueError(
-                f"Sheet '1. A1_NhiemVu' cột E có nhiều Kỳ kê khai khác nhau: {', '.join(unique_p)}"
-            )
-
-        ws_d2 = wb["10. D2_PhuongAn"]
-        d2_rows = 0
-        for row in ws_d2.iter_rows(min_row=3, max_col=2, values_only=True):
-            if row and any(cell is not None and str(cell).strip() != "" for cell in row):
-                d2_rows += 1
-
-        if d2_rows == 0:
-            raise ValueError(f"Sheet '10. D2_PhuongAn' trong '{xlsx_path.name}' không có dòng dữ liệu nào (từ hàng 3).")
-
-        return ExcelMetadata(
-            file_path=str(xlsx_path),
-            file_name=xlsx_path.name,
-            sheet_names=sheet_names,
-            unit_name=primary_unit_name,
-            period_text=primary_period,
-            a1_row_count=a1_rows,
-            d2_row_count=d2_rows,
+    primary_period = periods_found[0] if periods_found else ""
+    if not primary_period:
+        raise ValueError(
+            f"Không tìm thấy Kỳ kê khai ở cột E (từ E3) trong sheet '1. A1_NhiemVu' của '{file_name}'."
         )
+
+    distinct_periods = {extract_period_range(p) for p in periods_found}
+    if len(distinct_periods) > 1:
+        unique_p = list(dict.fromkeys(periods_found))[:3]
+        raise ValueError(
+            f"Sheet '1. A1_NhiemVu' cột E có nhiều Kỳ kê khai khác nhau: {', '.join(unique_p)}"
+        )
+
+    ws_d2 = wb["10. D2_PhuongAn"]
+    d2_rows = 0
+    for row in ws_d2.iter_rows(min_row=3, max_col=2, values_only=True):
+        if row and any(cell is not None and str(cell).strip() != "" for cell in row):
+            d2_rows += 1
+
+    if d2_rows == 0:
+        raise ValueError(f"Sheet '10. D2_PhuongAn' trong '{file_name}' không có dòng dữ liệu nào (từ hàng 3).")
+
+    return ExcelMetadata(
+        file_path=file_path_str,
+        file_name=file_name,
+        sheet_names=sheet_names,
+        unit_name=primary_unit_name,
+        period_text=primary_period,
+        a1_row_count=a1_rows,
+        d2_row_count=d2_rows,
+    )
+
+
+def inspect_excel_bytes(raw_bytes: bytes, file_name: str, file_path_str: str = "") -> ExcelMetadata:
+    """Read-only inspection of workbook bytes directly in memory (safe for ZIP entries & >260-char paths)."""
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        return _inspect_loaded_workbook(wb, file_path_str or file_name, file_name)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Không mở/đọc được file Excel '{file_name}': {exc}") from exc
+    finally:
+        if wb is not None:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+
+def inspect_excel_file(xlsx_path: Path) -> ExcelMetadata:
+    """Read-only inspection of workbook sheets, unit name (A1!C3+), and period (A1!E3+)."""
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+        return _inspect_loaded_workbook(wb, str(xlsx_path), xlsx_path.name)
     except ValueError:
         raise
     except Exception as exc:

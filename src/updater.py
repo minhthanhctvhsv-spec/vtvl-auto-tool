@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,117 @@ from typing import Callable, Optional, Tuple
 from .constants import APP_VERSION, GITHUB_RELEASES_API, GITHUB_REPO, get_app_base_dir
 
 USER_AGENT = f"VTVL-Auto-Tool/{APP_VERSION}"
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Build a strictly verified SSLContext that trusts BOTH:
+      1. Bundled Mozilla CA store (`certifi.where()`, packaged inside the frozen .exe), AND
+      2. Windows system Root & Intermediate CA stores (corporate proxy / AV CAs via `ssl.enum_certificates`).
+    Never disables TLS verification!
+    """
+    cafile: Optional[str] = None
+    try:
+        import certifi  # type: ignore
+
+        cand = certifi.where()
+        if cand and Path(cand).is_file():
+            cafile = cand
+    except Exception:
+        cafile = None
+
+    ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+
+    # Merge Windows OS Root & CA stores (essential behind agency/corporate HTTPS proxies or AV SSL inspection)
+    if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
+        for store_name in ("ROOT", "CA"):
+            try:
+                for cert_bytes, encoding, trust in ssl.enum_certificates(store_name):
+                    if encoding != "x509_asn":
+                        continue
+                    # Include certs trusted for server auth (or unrestricted True)
+                    if trust is True or (isinstance(trust, set) and "1.3.6.1.5.5.7.3.1" in trust):
+                        try:
+                            ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(cert_bytes))
+                        except Exception:
+                            continue
+            except Exception:
+                continue
+    return ctx
+
+
+def _is_ssl_verify_error(exc: BaseException) -> bool:
+    """Return True if exception chain contains an SSL certificate verification error."""
+    cur: Optional[BaseException] = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLError):
+            return True
+        if isinstance(cur, urllib.error.URLError) and isinstance(cur.reason, ssl.SSLError):
+            return True
+        msg = str(cur).upper()
+        if "CERTIFICATE_VERIFY_FAILED" in msg or "SSL" in msg and "CERTIFICATE" in msg:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _winhttp_fetch_text(url: str, headers: dict, timeout_sec: int = 20) -> str:
+    """Verified Windows native TLS (Schannel / WinHTTP) fallback via PowerShell Invoke-RestMethod/WebRequest.
+    Uses the exact same OS TLS/proxy/CA stack as Microsoft Edge & Chrome (strict certificate verification ON).
+    """
+    hdr_pairs = "; ".join(
+        f"'{k.replace(chr(39), chr(39)*2)}'='{str(v).replace(chr(39), chr(39)*2)}'"
+        for k, v in headers.items()
+    )
+    safe_url = url.replace("'", "''")
+    ps_script = (
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+        "$ProgressPreference = 'SilentlyContinue'; "
+        f"$r = Invoke-WebRequest -Uri '{safe_url}' -Headers @{{{hdr_pairs}}} -TimeoutSec {int(timeout_sec)} -UseBasicParsing; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "[Console]::Write($r.Content)"
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=max(10, int(timeout_sec) + 15),
+        creationflags=creationflags,
+        check=False,
+    )
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="ignore").strip()
+        raise RuntimeError(err or f"PowerShell TLS exit code {res.returncode}")
+    return res.stdout.decode("utf-8", errors="strict")
+
+
+def _winhttp_download_file(url: str, dest_path: Path, headers: dict, timeout_sec: int = 180) -> None:
+    """Verified Windows native TLS (Schannel / WinHTTP) file download fallback."""
+    hdr_pairs = "; ".join(
+        f"'{k.replace(chr(39), chr(39)*2)}'='{str(v).replace(chr(39), chr(39)*2)}'"
+        for k, v in headers.items()
+    )
+    safe_url = url.replace("'", "''")
+    safe_dest = str(dest_path.resolve()).replace("'", "''")
+    ps_script = (
+        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+        "$ProgressPreference = 'SilentlyContinue'; "
+        f"Invoke-WebRequest -Uri '{safe_url}' -OutFile '{safe_dest}' -Headers @{{{hdr_pairs}}} -TimeoutSec {int(timeout_sec)} -UseBasicParsing"
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=max(30, int(timeout_sec) + 30),
+        creationflags=creationflags,
+        check=False,
+    )
+    if res.returncode != 0 or not dest_path.exists():
+        err = res.stderr.decode("utf-8", errors="ignore").strip()
+        raise RuntimeError(err or f"PowerShell download exit code {res.returncode}")
 
 # Folders/files NEVER overwritten when applying an update
 PRESERVED_NAMES = {
@@ -65,15 +177,14 @@ def check_latest_release(
     timeout_sec: int = 15,
 ) -> ReleaseInfo:
     """Query GitHub Releases API for the latest release metadata."""
-    req = urllib.request.Request(
-        api_url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
-    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": USER_AGENT,
+    }
+    req = urllib.request.Request(api_url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        ssl_ctx = _build_ssl_context()
+        with urllib.request.urlopen(req, timeout=timeout_sec, context=ssl_ctx) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -82,7 +193,16 @@ def check_latest_release(
             ) from exc
         raise RuntimeError(f"Không kết nối được GitHub (HTTP {exc.code}): {exc.reason}") from exc
     except Exception as exc:
-        raise RuntimeError(f"Không kiểm tra được bản cập nhật từ GitHub: {exc}") from exc
+        if sys.platform == "win32" and _is_ssl_verify_error(exc):
+            try:
+                raw_text = _winhttp_fetch_text(api_url, headers=headers, timeout_sec=timeout_sec)
+                data = json.loads(raw_text)
+            except Exception as win_exc:
+                raise RuntimeError(
+                    f"Không kiểm tra được bản cập nhật từ GitHub (lỗi SSL/TLS): {exc} | WinHTTP: {win_exc}"
+                ) from win_exc
+        else:
+            raise RuntimeError(f"Không kiểm tra được bản cập nhật từ GitHub: {exc}") from exc
 
     tag = str(data.get("tag_name") or "").strip()
     version = tag.lstrip("vV") or "0.0.0"
@@ -126,23 +246,37 @@ def download_file_with_progress(
 ) -> Path:
     """Download a file from URL to dest_path, invoking progress_cb(downloaded_bytes, total_bytes)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    headers = {"User-Agent": USER_AGENT}
+    req = urllib.request.Request(url, headers=headers)
     tmp_dest = dest_path.with_suffix(dest_path.suffix + ".part")
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        total = int(resp.headers.get("Content-Length") or 0)
-        downloaded = 0
-        with open(tmp_dest, "wb") as f:
-            while True:
-                chunk = resp.read(256 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                downloaded += len(chunk)
-                if progress_cb:
-                    try:
-                        progress_cb(downloaded, total)
-                    except Exception:
-                        pass
+    try:
+        ssl_ctx = _build_ssl_context()
+        with urllib.request.urlopen(req, timeout=timeout_sec, context=ssl_ctx) as resp:
+            total = int(resp.headers.get("Content-Length") or 0)
+            downloaded = 0
+            with open(tmp_dest, "wb") as f:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb:
+                        try:
+                            progress_cb(downloaded, total)
+                        except Exception:
+                            pass
+    except Exception as exc:
+        if sys.platform == "win32" and _is_ssl_verify_error(exc):
+            _winhttp_download_file(url, tmp_dest, headers=headers, timeout_sec=timeout_sec)
+            if progress_cb:
+                try:
+                    sz = tmp_dest.stat().st_size
+                    progress_cb(sz, sz)
+                except Exception:
+                    pass
+        else:
+            raise
     os.replace(tmp_dest, dest_path)
     return dest_path
 

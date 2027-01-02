@@ -23,7 +23,12 @@ from openpyxl.styles import Font, PatternFill
 from .account_excel_store import AccountExcelStore, _norm_header
 from .account_models import AccountRow, MatchItem, MatchReport, MatchStatus
 from .constants import FILE_UNIT_INFO_DEFAULT
-from .validator import UNIT_CODE_REGEX, parse_credentials_line, strip_vietnamese_accents
+from .validator import (
+    UNIT_CODE_REGEX,
+    has_all_required_sheets,
+    parse_credentials_line,
+    strip_vietnamese_accents,
+)
 
 IGNORED_FILENAMES_CF = frozenset({
     "ket_qua.xlsx",
@@ -31,12 +36,21 @@ IGNORED_FILENAMES_CF = frozenset({
     "vtvl_sheet_mau.xlsx",
     "vtvl_mau_doimk_toantrinh_cd1_3.xlsx",
     "vtvl_mau_nhaplieu_cd2.xlsx",
+    "ds_taikhoan_chuan.xlsx",
 })
 
 
 def extract_unit_code_from_filename(file_name: str) -> str:
-    """Extract canonical uppercase unit code from a declaration .xlsx filename, or '' if absent."""
-    m = UNIT_CODE_REGEX.search(file_name or "")
+    """Extract canonical uppercase unit code from a declaration .xlsx filename, or '' if absent.
+
+    Always strips the file extension (.xlsx/.xls/.zip/.txt) first so codes directly before '.xlsx'
+    (e.g. 'MT-T01X10126.00.xlsx') NEVER swallow '.XLSX' into the matched unit code!
+    """
+    raw = (file_name or "").strip()
+    if not raw:
+        return ""
+    stem = re.sub(r"\.(?:xlsx|xls|xlsm|xlsb|zip|rar|7z|txt|pdf|docx?)$", "", raw, flags=re.IGNORECASE)
+    m = UNIT_CODE_REGEX.search(stem)
     if not m:
         return ""
     return m.group(0).strip().upper()
@@ -95,6 +109,17 @@ def scan_declaration_excels(
             no_code_files.append(resolved)
         else:
             by_code.setdefault(code, []).append(resolved)
+
+    # Smart 10-sheet structural filter for duplicate codes (v2.4.0):
+    # If a folder contains BOTH a real 10-sheet VTVL declaration file AND an auxiliary .xlsx
+    # sharing the same unit code (e.g. '2_Danh-sach-viec-doi-so-phut_MT-T01X....xlsx'),
+    # keep ONLY the real 10-sheet declaration file(s). If >= 2 genuine 10-sheet files share
+    # the same code, STILL return all of them so DUPLICATE_EXCEL blocks ambiguity!
+    for code, files in list(by_code.items()):
+        if len(files) > 1:
+            valid_10 = [fp for fp in files if has_all_required_sheets(fp)[0]]
+            if valid_10:
+                by_code[code] = valid_10
 
     return by_code, no_code_files
 

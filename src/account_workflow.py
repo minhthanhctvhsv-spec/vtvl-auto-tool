@@ -20,7 +20,7 @@ import logging
 import threading
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence, Set
 
 from .account_excel_store import AccountExcelStore, now_vn_timestamp
 from .account_models import (
@@ -130,6 +130,8 @@ class AccountWorkflowEngine:
         filter_ward: Optional[str] = None,
         overwrite: bool = False,
         dry_run: bool = False,
+        selected_row_indices: Optional[Sequence[int]] = None,
+        excluded_row_indices: Optional[Sequence[int]] = None,
     ) -> List[AccountResolveResult]:
         self._stop_event.clear()
         self._is_running = True
@@ -138,10 +140,17 @@ class AccountWorkflowEngine:
         try:
             resolved_sheet, rows = store.load_rows(sheet_name)
             store.ensure_output_columns(resolved_sheet, dry_run=dry_run)
+            sel_set: Optional[Set[int]] = set(selected_row_indices) if selected_row_indices is not None else None
+            excl_set: Set[int] = set(excluded_row_indices or ())
             fw = (filter_ward or "").strip()
             target_rows: List[AccountRow] = []
             for r in rows:
-                if fw and not store._ward_filter_matches(r.ward, fw):
+                if r.row_index in excl_set:
+                    continue
+                if sel_set is not None:
+                    if r.row_index not in sel_set:
+                        continue
+                elif fw and not store._ward_filter_matches(r.ward, fw):
                     continue
                 need_f = overwrite or not r.kekhai_username.strip()
                 need_k = use_secretary and (overwrite or not r.pheduyet_username.strip())
@@ -214,6 +223,8 @@ class AccountWorkflowEngine:
         filter_ward: Optional[str] = None,
         overwrite: bool = False,
         dry_run: bool = False,
+        selected_row_indices: Optional[Sequence[int]] = None,
+        excluded_row_indices: Optional[Sequence[int]] = None,
     ) -> Dict[str, int]:
         self._stop_event.clear()
         self._is_running = True
@@ -222,13 +233,20 @@ class AccountWorkflowEngine:
         try:
             resolved_sheet, rows = store.load_rows(sheet_name)
             store.ensure_output_columns(resolved_sheet, dry_run=dry_run)
+            sel_set: Optional[Set[int]] = set(selected_row_indices) if selected_row_indices is not None else None
+            excl_set: Set[int] = set(excluded_row_indices or ())
             fw = (filter_ward or "").strip()
             target_rows = [
                 r
                 for r in rows
                 if r.unit_name
+                and r.row_index not in excl_set
                 and (overwrite or not r.doc_code)
-                and (not fw or store._ward_filter_matches(r.ward, fw))
+                and (
+                    (r.row_index in sel_set)
+                    if sel_set is not None
+                    else (not fw or store._ward_filter_matches(r.ward, fw))
+                )
             ]
             if not target_rows:
                 self.logger.info("[Lấy Mã cơ quan] Tất cả các dòng đều đã có Mã hồ sơ (cột D).")
@@ -281,6 +299,12 @@ class AccountWorkflowEngine:
         retry_failed: bool = False,
         dry_run: bool = False,
         must_change_reset: bool = False,
+        selected_row_indices: Optional[Sequence[int]] = None,
+        excluded_row_indices: Optional[Sequence[int]] = None,
+        force_rerun_completed: bool = False,
+        account_scope: str = "BOTH",
+        skip_temp_pwd: bool = False,
+        reset_before_run: bool = False,
     ) -> AccountSetupSummary:
         self._stop_event.clear()
         self._is_running = True
@@ -291,18 +315,44 @@ class AccountWorkflowEngine:
         bt_counts: Counter[str] = Counter()
         kk_counts: Counter[str] = Counter()
 
+        scope = (account_scope or "BOTH").strip().upper()
+        if scope not in ("BOTH", "PHEDUYET_ONLY", "KEKHAI_ONLY"):
+            scope = "BOTH"
+
         try:
             resolved_sheet, _header_row, _col_map = store.ensure_output_columns(sheet_name, dry_run=dry_run)
-            if use_secretary:
+
+            if reset_before_run and selected_row_indices:
+                store.reset_rows_for_rerun(
+                    row_indices=selected_row_indices,
+                    scope=scope,
+                    clear_temp_pwd=not skip_temp_pwd,
+                    sheet_name=resolved_sheet,
+                    dry_run=dry_run,
+                )
+                self._notify_updated()
+
+            if use_secretary and not force_rerun_completed:
                 store.sync_existing_commune_passwords(sheet_name=resolved_sheet, dry_run=dry_run)
 
             # ============ PHASE 1: Get temp passwords on Admin Web (CDP 9222) ============
-            _, tp_targets = store.fetch_temp_pwd_targets(
-                sheet_name=resolved_sheet,
-                use_secretary=use_secretary,
-                retry_failed=retry_failed,
-                filter_ward=filter_ward,
-            )
+            if skip_temp_pwd:
+                tp_targets = []
+                self.logger.info(
+                    "=== PHA 1: Bỏ qua lấy MK tạm theo yêu cầu (sử dụng trực tiếp MK hiện có trong Excel). ==="
+                )
+            else:
+                _, tp_targets = store.fetch_temp_pwd_targets(
+                    sheet_name=resolved_sheet,
+                    use_secretary=use_secretary,
+                    retry_failed=retry_failed,
+                    filter_ward=filter_ward,
+                    force_reset_existing_pwd=force_rerun_completed,
+                    selected_row_indices=selected_row_indices,
+                    excluded_row_indices=excluded_row_indices,
+                    force_rerun_completed=force_rerun_completed,
+                    account_scope=scope,
+                )
 
             if tp_targets:
                 self.logger.info(
@@ -384,7 +434,7 @@ class AccountWorkflowEngine:
                             self._notify_updated()
                             continue
 
-                        if matched.status == WebAccountStatus.MUST_CHANGE and not must_change_reset:
+                        if matched.status == WebAccountStatus.MUST_CHANGE and not (must_change_reset or force_rerun_completed):
                             out = TempPwdOutcome(
                                 username=target.username,
                                 account_type=target.account_type,
@@ -454,12 +504,15 @@ class AccountWorkflowEngine:
                 )
 
             # ============ PHASE 2A: Change Secretary (pheduyet) on Isolated Incognito Web ============
-            if use_secretary:
+            if use_secretary and scope in ("BOTH", "PHEDUYET_ONLY"):
                 _, bt_targets = store.fetch_password_change_targets(
                     account_type="pheduyet",
                     sheet_name=resolved_sheet,
                     retry_failed=retry_failed,
                     filter_ward=filter_ward,
+                    selected_row_indices=selected_row_indices,
+                    excluded_row_indices=excluded_row_indices,
+                    force_rerun_completed=force_rerun_completed,
                 )
                 if bt_targets:
                     self.logger.info(
@@ -489,41 +542,47 @@ class AccountWorkflowEngine:
                 else:
                     self.logger.info("=== PHA 2A: Không có TK Bí thư nào cần đổi mật khẩu. ===")
             else:
-                self.logger.info("=== PHA 2A: Bỏ qua đổi MK Bí thư (use_secretary=False). ===")
+                self.logger.info("=== PHA 2A: Bỏ qua đổi MK Bí thư (phạm vi=%s). ===", scope)
 
             # ============ PHASE 2B: Change Data-Entry (kekhai) ONLY on Desktop App ============
-            _, kk_targets = store.fetch_password_change_targets(
-                account_type="kekhai",
-                sheet_name=resolved_sheet,
-                retry_failed=retry_failed,
-                filter_ward=filter_ward,
-            )
-            if kk_targets:
-                self.logger.info(
-                    "=== PHA 2B: ĐỔI MẬT KHẨU NHẬP LIỆU TRÊN DESKTOP APP (%d tài khoản) ===",
-                    len(kk_targets),
+            if scope in ("BOTH", "KEKHAI_ONLY"):
+                _, kk_targets = store.fetch_password_change_targets(
+                    account_type="kekhai",
+                    sheet_name=resolved_sheet,
+                    retry_failed=retry_failed,
+                    filter_ward=filter_ward,
+                    selected_row_indices=selected_row_indices,
+                    excluded_row_indices=excluded_row_indices,
+                    force_rerun_completed=force_rerun_completed,
                 )
-                for idx, acc in enumerate(kk_targets, start=1):
-                    self._check_stop()
+                if kk_targets:
                     self.logger.info(
-                        "[Pha 2B | %d/%d] Đổi MK Nhập liệu '%s' (hàng %d, %s)...",
-                        idx,
+                        "=== PHA 2B: ĐỔI MẬT KHẨU NHẬP LIỆU TRÊN DESKTOP APP (%d tài khoản) ===",
                         len(kk_targets),
-                        acc.username,
-                        acc.row_index,
-                        acc.unit_name,
                     )
-                    res = self.desktop_driver.change_kekhai_password_flow(
-                        account=acc,
-                        strategy=strategy,
-                        masker=self.masker,
-                        dry_run=dry_run,
-                    )
-                    store.write_password_change_result(res, dry_run=dry_run)
-                    kk_counts[res.status.value] += 1
-                    self._notify_updated()
+                    for idx, acc in enumerate(kk_targets, start=1):
+                        self._check_stop()
+                        self.logger.info(
+                            "[Pha 2B | %d/%d] Đổi MK Nhập liệu '%s' (hàng %d, %s)...",
+                            idx,
+                            len(kk_targets),
+                            acc.username,
+                            acc.row_index,
+                            acc.unit_name,
+                        )
+                        res = self.desktop_driver.change_kekhai_password_flow(
+                            account=acc,
+                            strategy=strategy,
+                            masker=self.masker,
+                            dry_run=dry_run,
+                        )
+                        store.write_password_change_result(res, dry_run=dry_run)
+                        kk_counts[res.status.value] += 1
+                        self._notify_updated()
+                else:
+                    self.logger.info("=== PHA 2B: Không có TK Nhập liệu nào cần đổi mật khẩu. ===")
             else:
-                self.logger.info("=== PHA 2B: Không có TK Nhập liệu nào cần đổi mật khẩu. ===")
+                self.logger.info("=== PHA 2B: Bỏ qua đổi MK Nhập liệu (phạm vi=%s). ===", scope)
 
             summary = AccountSetupSummary(
                 temp_pwd_counts=dict(tp_counts),
